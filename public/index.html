@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#ece8de" />
+    <title>构栈 / STRUCT.Z V1.0</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three/three.module.js",
+          "three/addons/": "/vendor/three/addons/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <div class="brand-copy">
+            <strong>构栈</strong>
+            <span>STRUCT.Z · V1.0</span>
+          </div>
+        </div>
+
+        <div class="project-block">
+          <span class="eyebrow">项目</span>
+          <select id="project-select" class="select project-select" aria-label="切换项目"></select>
+          <input id="project-name" class="project-name" value="未命名结构研究" spellcheck="false" aria-label="项目名称" />
+          <button id="new-project-btn" class="project-mini-btn" type="button" title="新建空白项目">新建</button>
+          <button id="save-as-project-btn" class="project-mini-btn" type="button" title="将当前项目另存为副本">另存</button>
+          <span id="save-state" class="save-state is-saved"><i></i><span>已保存</span></span>
+        </div>
+
+        <div class="header-actions">
+          <button id="sample-btn" class="btn btn-ghost" type="button">示例</button>
+          <button id="reset-btn" class="btn btn-ghost" type="button">清空</button>
+          <span class="header-divider"></span>
+          <button id="import-project-btn" class="btn btn-ghost" type="button">导入项目</button>
+          <button id="views-pptx-btn" class="btn btn-ghost" type="button" title="导出堆叠结构的俯视、前视、左视、两个 45° 斜视和当前视图">
+            视图 PPTX
+          </button>
+          <button id="export-btn" class="btn btn-primary" type="button">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m0 0 4-4m-4 4L6 8M3 14v2.5A1.5 1.5 0 0 0 4.5 18h11a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>
+            导出 JSON
+          </button>
+          <button id="db-btn" class="btn btn-icon" type="button" title="下载 SQLite 备份" aria-label="下载 SQLite 备份">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><ellipse cx="10" cy="5" rx="6" ry="2.5"/><path d="M4 5v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5V5M4 10v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-5"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace" id="workspace">
+        <section class="panel panel-base">
+          <header class="panel-header">
+            <div class="step-tag">01</div>
+            <div class="panel-title">
+              <h2>基础构件</h2>
+              <p>尺寸 · 色彩 · 单件</p>
+            </div>
+            <div class="panel-header-actions base-create-actions">
+              <select id="new-base-shape" class="select new-base-shape" aria-label="选择新建基础形状">
+                <option value="box">矩形体</option>
+                <option value="cylinder">圆柱体</option>
+                <option value="sphere">球体</option>
+              </select>
+              <button id="add-base-btn" class="btn btn-square" type="button" title="新建所选形状的基础结构">+</button>
+            </div>
+          </header>
+
+          <div class="panel-body base-body">
+            <div class="section-heading">
+              <span>构件库</span>
+              <span class="section-heading-actions">
+                <button id="shared-library-btn" class="text-action" type="button" title="打开共享构件库">共享库</button>
+                <span class="count-badge" id="base-count">0</span>
+              </span>
+            </div>
+            <div id="base-list" class="object-list"></div>
+            <div id="base-inspector" class="inspector"></div>
+
+            <div class="preview-card">
+              <div class="preview-heading">
+                <span><i class="live-dot"></i>实时预览</span>
+                <span class="preview-heading-right">
+                  <label class="dimension-check" title="显示结构的 X / Y 投影尺寸标注">
+                    <input id="base-dimensions-toggle" type="checkbox" />
+                    <span>XY 尺寸</span>
+                  </label>
+                  <span id="base-dims" class="mono">—</span>
+                </span>
+              </div>
+              <div id="base-stage" class="stage stage-preview"></div>
+              <div class="axis-legend compact">
+                <span><i class="axis-x"></i>X 长</span>
+                <span><i class="axis-y"></i>Y 宽</span>
+                <span><i class="axis-z"></i>Z 高</span>
+              </div>
+            </div>
+
+            <div class="panel-footer-actions">
+              <button id="import-base-btn" class="btn btn-soft btn-full" type="button">导入 CSV / JSON</button>
+              <button id="duplicate-base-btn" class="btn btn-soft" type="button">复制</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="splitter" data-splitter="0" role="separator" aria-orientation="vertical"></div>
+
+        <section class="panel panel-composite">
+          <header class="panel-header">
+            <div class="step-tag">02</div>
+            <div class="panel-title">
+              <h2>组合结构</h2>
+              <p>实例 · 坐标 · 编排</p>
+            </div>
+            <div class="panel-header-actions">
+              <button id="delete-composite-btn" class="btn btn-square" type="button" title="删除当前组合结构">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 3.5h4M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4"/></svg>
+              </button>
+              <button id="import-composite-btn" class="btn btn-square" type="button" title="导入组合结构">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0 3.5-3.5M10 13 6.5 9.5M4 15.5h12"/></svg>
+              </button>
+              <button id="add-composite-btn" class="btn btn-square btn-accent" type="button" title="新建组合结构">+</button>
+            </div>
+          </header>
+
+          <div class="panel-body composite-body">
+            <div id="composite-switcher" class="switcher"></div>
+
+            <label class="composite-name-field">
+              <span>组合名称</span>
+              <input id="composite-name-input" class="input" maxlength="120" spellcheck="false" aria-label="组合结构名称" disabled />
+            </label>
+
+            <div class="composite-toolbar">
+              <div class="add-instance-control">
+                <select id="base-select" class="select compact-select" aria-label="选择基础结构"></select>
+                <button id="add-instance-btn" class="btn btn-soft" type="button" disabled>加入实例</button>
+              </div>
+              <span id="composite-summary" class="toolbar-meta">—</span>
+            </div>
+
+            <div class="stage-wrap">
+              <div id="composite-stage" class="stage stage-composite"></div>
+              <div class="stage-badge" id="composite-badge">组合预览</div>
+              <label class="stage-dimension-toggle" title="显示结构的 X / Y 投影尺寸标注">
+                <input id="composite-dimensions-toggle" type="checkbox" />
+                <span>XY 尺寸</span>
+              </label>
+            </div>
+
+            <div class="section-heading instance-heading">
+              <span>实例列表</span>
+              <span class="count-badge" id="instance-count">0</span>
+            </div>
+            <div id="instance-list" class="instance-list"></div>
+          </div>
+        </section>
+
+        <div class="splitter" data-splitter="1" role="separator" aria-orientation="vertical"></div>
+
+        <section class="panel panel-stack">
+          <header class="panel-header stack-header">
+            <div class="step-tag">03</div>
+            <div class="panel-title">
+              <h2>堆叠场</h2>
+              <p>X/Y 投影 · 自动 Z</p>
+            </div>
+            <div id="view-tabs" class="view-tabs" role="tablist" aria-label="视角">
+              <button class="view-tab is-active" data-view="perspective" type="button">透视</button>
+              <button class="view-tab" data-view="top" type="button">俯视</button>
+              <button class="view-tab" data-view="bottom" type="button">仰视</button>
+              <button class="view-tab" data-view="front" type="button">前视</button>
+              <button class="view-tab" data-view="back" type="button">后视</button>
+              <button class="view-tab" data-view="left" type="button">左视</button>
+              <button class="view-tab" data-view="right" type="button">右视</button>
+            </div>
+          </header>
+
+          <div class="panel-body stack-body">
+            <div class="stack-controls">
+              <label class="auto-toggle" title="按 X/Y 投影寻找最高顶面并自动计算 Z">
+                <input id="auto-stack-toggle" type="checkbox" checked />
+                <span class="switch-track"><i></i></span>
+                <span>Z 自动堆叠</span>
+              </label>
+              <label class="auto-toggle" title="总开关：显示已启用实例的 X / Y 投影尺寸标注">
+                <input id="stack-dimensions-toggle" type="checkbox" />
+                <span class="switch-track"><i></i></span>
+                <span>XY 尺寸</span>
+              </label>
+              <label class="mini-field" title="调整 XY 尺寸标注字号，并同步到六视图 PPTX">
+                <span>字号</span>
+                <select id="dimension-font-select" class="mono">
+                  <option value="0.75">75%</option>
+                  <option value="1" selected>100%</option>
+                  <option value="1.25">125%</option>
+                  <option value="1.5">150%</option>
+                  <option value="2">200%</option>
+                </select>
+              </label>
+              <label class="mini-field">
+                <span>间距</span>
+                <input id="stack-gap" class="mono" type="number" min="0" step="0.05" value="0" />
+              </label>
+              <label class="mini-field">
+                <span>基准 Z</span>
+                <input id="stack-base-z" class="mono" type="number" step="0.1" value="0" />
+              </label>
+              <label class="mini-field">
+                <span>吸附</span>
+                <select id="snap-select" class="mono">
+                  <option value="0.1">0.1</option>
+                  <option value="0.25" selected>0.25</option>
+                  <option value="0.5">0.5</option>
+                  <option value="1">1.0</option>
+                </select>
+              </label>
+              <label class="mini-field" title="新增堆叠和坐标输入采用结构中心点或投影左下角 0 点">
+                <span>坐标</span>
+                <select id="coord-origin-select" class="mono">
+                  <option value="center">中心点</option>
+                  <option value="zero">0点</option>
+                </select>
+              </label>
+              <button id="fit-view-btn" class="btn btn-icon btn-soft" type="button" title="适配视图" aria-label="适配视图">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4"/></svg>
+              </button>
+            </div>
+
+            <div class="stack-stage-wrap">
+              <div id="stack-stage" class="stage stage-stack"></div>
+              <div class="stack-stats" id="stack-stats">
+                <span><b>0</b> 结构</span>
+                <span><b>0.00</b> 总高</span>
+                <span class="auto-status"><i></i>自动 Z</span>
+              </div>
+              <div class="axis-legend stage-axes">
+                <span><i class="axis-x"></i>X</span>
+                <span><i class="axis-y"></i>Y</span>
+                <span><i class="axis-z"></i>Z</span>
+              </div>
+              <div class="drag-hint" id="drag-hint">切换俯视视角后拖动结构，调整 X / Y</div>
+            </div>
+
+            <div class="stack-inspector">
+              <div class="section-heading">
+                <span>堆叠序列</span>
+                <span class="count-badge" id="stack-count">0</span>
+              </div>
+              <div class="stack-add-row">
+                <select id="stack-source-select" class="select" aria-label="选择组合结构"></select>
+                <button id="add-stack-item-btn" class="btn btn-primary btn-add-stack" type="button">加入堆叠</button>
+              </div>
+              <div class="stack-bulk-row">
+                <button id="select-all-stack-btn" class="btn btn-ghost stack-bulk-select" type="button">全选</button>
+                <span id="stack-selection-count" class="stack-selection-count">已选 0</span>
+                <button id="make-composite-btn" class="btn btn-soft stack-bulk-save" type="button" disabled title="勾选至少两个堆叠实例后保存为组合结构">存为组合</button>
+              </div>
+              <div id="stack-list" class="stack-list"></div>
+              <div id="stack-detail" class="stack-detail"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="statusbar">
+        <div class="status-left">
+          <span class="status-mode"><i></i>本机 SQLite</span>
+          <span id="status-message">Z 轴向上 · 右侧按 X/Y 投影自动堆叠</span>
+        </div>
+        <div class="status-right">
+          <span><kbd>拖动</kbd> 旋转视角</span>
+          <span><kbd>滚轮</kbd> 缩放</span>
+          <span><kbd>R</kbd> 旋转实例</span>
+        </div>
+      </footer>
+    </div>
+
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+    <div id="modal-root"></div>
+
+    <input id="project-file-input" type="file" accept="application/json,.json" hidden />
+    <input id="base-file-input" type="file" accept=".json,.csv,application/json,text/csv" hidden />
+    <input id="composite-file-input" type="file" accept="application/json,.json" hidden />
+
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>

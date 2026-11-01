@@ -1,0 +1,361 @@
+export const PALETTE = [
+  '#E15632',
+  '#D8A23B',
+  '#2E5B4C',
+  '#5F7392',
+  '#B88B7A',
+  '#24271F',
+  '#D8CBB4',
+  '#7B9272',
+];
+
+export const EPSILON = 1e-6;
+export const BASE_SHAPE_TYPES = ['box', 'sphere', 'cylinder'];
+
+
+export function newId(prefix = 'obj') {
+  const random = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `${prefix}-${random}`;
+}
+
+
+export function round(value, precision = 4) {
+  const factor = 10 ** precision;
+  return Math.round((Number(value) + Number.EPSILON) * factor) / factor;
+}
+
+
+export function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+
+export function snapValue(value, step, enabled = true) {
+  if (!enabled) return round(value, 4);
+  const size = Number(step) || 0.25;
+  return round(Math.round(value / size) * size, 4);
+}
+
+
+export function formatNumber(value, digits = 2) {
+  if (!Number.isFinite(Number(value))) return '0.00';
+  return Number(value).toFixed(digits);
+}
+
+
+export function rotatedExtents(length, width, rotationZ) {
+  const angle = ((Number(rotationZ) || 0) * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(angle));
+  const sin = Math.abs(Math.sin(angle));
+  return {
+    x: cos * length + sin * width,
+    y: sin * length + cos * width,
+  };
+}
+
+
+export function baseToBox(base, instance) {
+  const extents = rotatedExtents(base.length, base.width, instance.rotationZ);
+  return {
+    id: instance.id,
+    name: instance.name,
+    baseStructureId: base.id,
+    baseName: base.name,
+    length: base.length,
+    width: base.width,
+    height: base.height,
+    shapeType: BASE_SHAPE_TYPES.includes(base.shapeType) ? base.shapeType : 'box',
+    x: Number(instance.x) || 0,
+    y: Number(instance.y) || 0,
+    z: Number(instance.z) || 0,
+    rotationZ: Number(instance.rotationZ) || 0,
+    color: base.color,
+    extents,
+  };
+}
+
+
+export function getBaseMaps(snapshot) {
+  return {
+    bases: new Map((snapshot.baseStructures || []).map((base) => [base.id, base])),
+    composites: new Map((snapshot.compositeStructures || []).map((composite) => [composite.id, composite])),
+  };
+}
+
+
+export function getCompositeDesign(composite, bases) {
+  const boxes = [];
+  for (const instance of composite?.instances || []) {
+    const base = bases.get(instance.baseStructureId);
+    if (base) boxes.push(baseToBox(base, instance));
+  }
+  return { boxes, bounds: getBoxesBounds(boxes) };
+}
+
+
+export function getBaseDesign(base) {
+  const box = baseToBox(base, { id: base.id, name: base.name, x: 0, y: 0, z: 0, rotationZ: 0 });
+  return { boxes: [box], bounds: getBoxesBounds([box]) };
+}
+
+
+export function getBoxesBounds(boxes) {
+  if (!boxes.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (const box of boxes) {
+    const halfX = box.extents.x / 2;
+    const halfY = box.extents.y / 2;
+    minX = Math.min(minX, box.x - halfX);
+    maxX = Math.max(maxX, box.x + halfX);
+    minY = Math.min(minY, box.y - halfY);
+    maxY = Math.max(maxY, box.y + halfY);
+    minZ = Math.min(minZ, box.z);
+    maxZ = Math.max(maxZ, box.z + box.height);
+  }
+
+  return {
+    minX,
+    minY,
+    minZ,
+    maxX,
+    maxY,
+    maxZ,
+    width: maxX - minX,
+    depth: maxY - minY,
+    height: maxZ - minZ,
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2,
+  };
+}
+
+
+export function getStackSource(item, bases, composites) {
+  if (item.sourceType === 'base') {
+    const base = bases.get(item.sourceId);
+    return base ? { design: getBaseDesign(base), source: base } : null;
+  }
+  const composite = composites.get(item.sourceId);
+  return composite ? { design: getCompositeDesign(composite, bases), source: composite } : null;
+}
+
+
+function rotatePoint(x, y, angle) {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return { x: x * cos - y * sin, y: x * sin + y * cos };
+}
+
+
+function rotatedFootprint(bounds, rotationZ) {
+  const angle = ((Number(rotationZ) || 0) * Math.PI) / 180;
+  if (Math.abs(angle) < EPSILON) {
+    return { width: bounds.width, depth: bounds.depth };
+  }
+  const corners = [
+    [bounds.minX, bounds.minY],
+    [bounds.maxX, bounds.minY],
+    [bounds.maxX, bounds.maxY],
+    [bounds.minX, bounds.maxY],
+  ];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of corners) {
+    const point = rotatePoint(x, y, angle);
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  return { width: maxX - minX, depth: maxY - minY };
+}
+
+
+export function computeStack(snapshot) {
+  const { bases, composites } = getBaseMaps(snapshot);
+  const scene = snapshot.stackScene;
+  const items = [...(scene.items || [])].sort(
+    (a, b) => (Number(a.stackOrder) || 0) - (Number(b.stackOrder) || 0),
+  );
+  const placed = [];
+  const metrics = [];
+
+  for (const item of items) {
+    const resolved = getStackSource(item, bases, composites);
+    if (!resolved?.design.bounds) {
+      metrics.push({
+        item,
+        valid: false,
+        height: 0,
+        width: 0,
+        depth: 0,
+        topZ: Number(item.z) || 0,
+        boxes: [],
+      });
+      continue;
+    }
+
+    const { design, source } = resolved;
+    const bounds = design.bounds;
+    const footprint = rotatedFootprint(bounds, item.rotationZ);
+    const height = bounds.height;
+    const overlapping = placed.filter((entry) => {
+      const dx = Math.abs(entry.x - Number(item.x || 0));
+      const dy = Math.abs(entry.y - Number(item.y || 0));
+      return dx < (entry.width + footprint.width) / 2 - EPSILON && dy < (entry.depth + footprint.depth) / 2 - EPSILON;
+    });
+
+    let z;
+    if (scene.autoStackZ) {
+      const overlappingTop = overlapping.length
+        ? Math.max(...overlapping.map((entry) => entry.topZ))
+        : Number(scene.baseZ) || 0;
+      z = overlapping.length ? overlappingTop + (Number(scene.stackGap) || 0) : Number(scene.baseZ) || 0;
+      item.z = round(z, 4);
+    } else {
+      z = Number(item.z) || 0;
+    }
+
+    const metric = {
+      item,
+      source,
+      design,
+      valid: true,
+      height,
+      width: footprint.width,
+      depth: footprint.depth,
+      x: Number(item.x) || 0,
+      y: Number(item.y) || 0,
+      z,
+      topZ: z + height,
+      supported: overlapping.length > 0,
+      overlapCount: overlapping.length,
+      overlapTop: overlapping.length ? Math.max(...overlapping.map((entry) => entry.topZ)) : Number(scene.baseZ) || 0,
+    };
+    placed.push(metric);
+    metrics.push(metric);
+  }
+
+  const valid = metrics.filter((metric) => metric.valid);
+  const bounds = valid.length
+    ? {
+        minX: Math.min(...valid.map((metric) => metric.x - metric.width / 2)),
+        maxX: Math.max(...valid.map((metric) => metric.x + metric.width / 2)),
+        minY: Math.min(...valid.map((metric) => metric.y - metric.depth / 2)),
+        maxY: Math.max(...valid.map((metric) => metric.y + metric.depth / 2)),
+        minZ: Math.min(...valid.map((metric) => metric.z)),
+        maxZ: Math.max(...valid.map((metric) => metric.topZ)),
+      }
+    : null;
+
+  if (bounds) {
+    bounds.width = bounds.maxX - bounds.minX;
+    bounds.depth = bounds.maxY - bounds.minY;
+    bounds.height = bounds.maxZ - bounds.minZ;
+    bounds.centerX = (bounds.minX + bounds.maxX) / 2;
+    bounds.centerY = (bounds.minY + bounds.maxY) / 2;
+    bounds.centerZ = (bounds.minZ + bounds.maxZ) / 2;
+  }
+
+  return {
+    items,
+    metrics,
+    bounds,
+    totalHeight: bounds ? bounds.height : 0,
+  };
+}
+
+
+export function stackItemBoxes(metric) {
+  if (!metric.valid) return [];
+  const { design, item } = metric;
+  const bounds = design.bounds;
+  const angle = ((Number(item.rotationZ) || 0) * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+
+  return design.boxes.map((box) => {
+    const mirrorX = item.mirrorX ? -1 : 1;
+    const mirrorY = item.mirrorY ? -1 : 1;
+    const relX = (box.x - bounds.centerX) * mirrorX;
+    const relY = (box.y - bounds.centerY) * mirrorY;
+    const relZ = box.z - bounds.minZ;
+    const rx = relX * cos - relY * sin;
+    const ry = relX * sin + relY * cos;
+    const mirroredRotation = mirrorX === mirrorY ? 1 : -1;
+    return {
+      ...box,
+      x: metric.x + rx,
+      y: metric.y + ry,
+      z: metric.z + relZ,
+      rotationZ: box.rotationZ * mirroredRotation + (Number(item.rotationZ) || 0),
+    };
+  });
+}
+
+
+export function getStackDisplay(snapshot) {
+  const stack = computeStack(snapshot);
+  const renderItems = stack.metrics.map((metric) => {
+    if (!metric.valid) return { metric, boxes: [], bounds: null };
+    const boxes = stackItemBoxes(metric);
+    return {
+      metric,
+      boxes,
+      bounds: getBoxesBounds(boxes),
+    };
+  });
+  return { ...stack, renderItems };
+}
+
+
+export function buildCompositeInstancesFromStack(snapshot, selectedIds) {
+  const selected = new Set(selectedIds);
+  const display = getStackDisplay(snapshot);
+  const renderItems = display.renderItems.filter(
+    (entry) => selected.has(entry.metric.item.id) && entry.metric.valid,
+  );
+  const boxes = renderItems.flatMap((entry) => entry.boxes);
+  if (!boxes.length) return null;
+
+  const bounds = getBoxesBounds(boxes);
+  const usedNames = new Map();
+  const instances = boxes.map((box, index) => {
+    const sourceName = box.name || box.baseName || `实例 ${index + 1}`;
+    const nameCount = (usedNames.get(sourceName) || 0) + 1;
+    usedNames.set(sourceName, nameCount);
+    const rotationZ = ((Number(box.rotationZ) || 0) % 360 + 360) % 360;
+    return {
+      id: newId('inst'),
+      name: nameCount === 1 ? sourceName : `${sourceName} ${nameCount}`,
+      baseStructureId: box.baseStructureId,
+      x: round(box.x - bounds.centerX, 4),
+      y: round(box.y - bounds.centerY, 4),
+      z: round(box.z - bounds.minZ, 4),
+      rotationZ: round(rotationZ, 4),
+      sortOrder: index,
+    };
+  });
+
+  return { instances, bounds, itemCount: renderItems.length };
+}
+
+
+export function getItemColor(metric) {
+  const first = metric.design?.boxes?.[0];
+  return first?.color || '#8C8C82';
+}
+
+
+export function normalizeSortOrders(list, key = 'sortOrder') {
+  list.forEach((item, index) => {
+    item[key] = index;
+  });
+}

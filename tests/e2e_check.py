@@ -1,0 +1,1214 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+
+ROOT = Path(__file__).resolve().parent.parent
+CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+ARTIFACTS = ROOT / "artifacts"
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def wait_until_ready(base_url: str, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"{base_url}/api/health", timeout=0.75) as response:
+                if response.status == 200:
+                    return
+        except OSError:
+            time.sleep(0.15)
+    raise RuntimeError("Test server did not become ready")
+
+
+def post_empty(base_url: str, endpoint: str) -> dict:
+    request = urllib.request.Request(
+        f"{base_url}{endpoint}",
+        data=b"{}",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read())
+
+
+def item_metric(page, item_id: str) -> dict:
+    return page.evaluate(
+        """
+        (id) => {
+          const app = window.__STRUCTZ__.app;
+          const display = window.__STRUCTZ__.getStackDisplay(app.snapshot);
+          const metric = display.metrics.find((entry) => entry.item.id === id);
+          if (!metric) return null;
+          return {
+            id,
+            x: metric.x,
+            y: metric.y,
+            z: metric.z,
+            height: metric.height,
+            width: metric.width,
+            depth: metric.depth,
+          };
+        }
+        """,
+        item_id,
+    )
+
+
+def client_point(page, item_id: str) -> dict:
+    return page.evaluate(
+        """
+        (id) => {
+          const app = window.__STRUCTZ__.app;
+          const display = window.__STRUCTZ__.getStackDisplay(app.snapshot);
+          const metric = display.metrics.find((entry) => entry.item.id === id);
+          return window.__STRUCTZ__.stages.stack.worldToClient(
+            metric.x,
+            metric.y,
+            metric.z + metric.height / 2,
+          );
+        }
+        """,
+        item_id,
+    )
+
+
+def drag(page, item_id: str, dx: float, dy: float) -> None:
+    point = client_point(page, item_id)
+    page.mouse.move(point["x"], point["y"])
+    page.mouse.down()
+    page.mouse.move(point["x"] + dx, point["y"] + dy, steps=12)
+    page.mouse.up()
+    page.wait_for_timeout(500)
+
+
+def jitter_click(page, item_id: str, dx: float = 2, dy: float = 1) -> None:
+    point = client_point(page, item_id)
+    page.mouse.move(point["x"], point["y"])
+    page.mouse.down()
+    page.mouse.move(point["x"] + dx, point["y"] + dy, steps=2)
+    page.mouse.up()
+    page.wait_for_timeout(350)
+
+
+def main() -> None:
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="struct-z-e2e-"))
+    log_path = temp_dir / "server.log"
+    log_handle = log_path.open("w", encoding="utf-8")
+    port = free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env["STACKFORM_DB"] = str(temp_dir / "e2e.db")
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    server = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "server.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ],
+        cwd=ROOT,
+        env=env,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+        creationflags=creation_flags,
+    )
+
+    try:
+        wait_until_ready(base_url)
+        post_empty(base_url, "/api/project/sample")
+
+        with sync_playwright() as playwright:
+            launch_options = {
+                "headless": True,
+                "args": ["--use-angle=swiftshader", "--enable-webgl", "--hide-scrollbars"],
+            }
+            if CHROME.exists():
+                launch_options["executable_path"] = str(CHROME)
+            browser = playwright.chromium.launch(**launch_options)
+            context = browser.new_context(
+                viewport={"width": 1920, "height": 1080},
+                device_scale_factor=1,
+                accept_downloads=True,
+            )
+            page = context.new_page()
+            errors: list[str] = []
+            page.on(
+                "console",
+                lambda message: errors.append(f"console: {message.text}")
+                if message.type == "error"
+                else None,
+            )
+            page.on("pageerror", lambda error: errors.append(f"pageerror: {error}"))
+
+            page.goto(f"{base_url}/?debug=1", wait_until="networkidle")
+            page.wait_for_selector(".stack-row", timeout=15000)
+            page.wait_for_timeout(900)
+
+            assert page.locator(".object-card").count() == 6
+            assert page.locator(".stack-row").count() == 4
+            assert page.locator("#view-tabs .view-tab").all_inner_texts() == [
+                "透视",
+                "俯视",
+                "仰视",
+                "前视",
+                "后视",
+                "左视",
+                "右视",
+            ]
+            page.screenshot(path=str(ARTIFACTS / "e2e-perspective.png"))
+
+            page.locator("label.auto-toggle:has(#stack-dimensions-toggle)").click()
+            page.wait_for_timeout(450)
+            dimension_state = page.evaluate(
+                """
+                () => ({
+                  enabled: window.__STRUCTZ__.app.ui.showDimensions,
+                  stackToggle: document.getElementById('stack-dimensions-toggle').checked,
+                  baseToggle: document.getElementById('base-dimensions-toggle').checked,
+                  compositeToggle: document.getElementById('composite-dimensions-toggle').checked,
+                  baseAnnotations: window.__STRUCTZ__.stages.base.dimensionLayer.children.length,
+                  compositeAnnotations: window.__STRUCTZ__.stages.composite.dimensionLayer.children.length,
+                  stackAnnotations: window.__STRUCTZ__.stages.stack.dimensionLayer.children.length,
+                })
+                """
+            )
+            assert dimension_state["enabled"] is True, dimension_state
+            assert dimension_state["stackToggle"] and dimension_state["baseToggle"]
+            assert dimension_state["compositeToggle"], "dimension toggles were not synchronized"
+            assert dimension_state["baseAnnotations"] >= 2, dimension_state
+            assert dimension_state["compositeAnnotations"] >= 2, dimension_state
+            assert dimension_state["stackAnnotations"] >= 2, dimension_state
+
+            dimension_item_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items[0].id"
+            )
+            page.locator(f'[data-stack-id="{dimension_item_id}"]').click()
+            page.wait_for_timeout(250)
+            annotations_before_instance_toggle = page.evaluate(
+                "() => window.__STRUCTZ__.stages.stack.dimensionLayer.children.length"
+            )
+            page.locator('[data-stack-field="showDimensions"]').uncheck()
+            page.wait_for_timeout(450)
+            instance_dimensions = page.evaluate(
+                """
+                (id) => ({
+                  showDimensions: window.__STRUCTZ__.app.snapshot.stackScene.items.find((item) => item.id === id).showDimensions,
+                  annotations: window.__STRUCTZ__.stages.stack.dimensionLayer.children.length,
+                  rowPressed: document.querySelector(`[data-toggle-dimensions="${id}"]`).getAttribute('aria-pressed'),
+                })
+                """,
+                dimension_item_id,
+            )
+            assert instance_dimensions["showDimensions"] is False, instance_dimensions
+            assert instance_dimensions["rowPressed"] == "false", instance_dimensions
+            assert instance_dimensions["annotations"] <= annotations_before_instance_toggle - 2, instance_dimensions
+
+            sprite_scale_before = page.evaluate(
+                """
+                () => {
+                  const layer = window.__STRUCTZ__.stages.stack.dimensionLayer;
+                  for (const group of layer.children) {
+                    const sprite = group.children.find((child) => child.isSprite);
+                    if (sprite) return sprite.scale.x;
+                  }
+                  return null;
+                }
+                """
+            )
+            page.locator("#dimension-font-select").select_option("1.5")
+            page.wait_for_timeout(550)
+            dimension_font = page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  let spriteScale = null;
+                  for (const group of stage.dimensionLayer.children) {
+                    const sprite = group.children.find((child) => child.isSprite);
+                    if (sprite) {
+                      spriteScale = sprite.scale.x;
+                      break;
+                    }
+                  }
+                  return {
+                    appScale: window.__STRUCTZ__.app.ui.dimensionFontScale,
+                    stageScale: stage.dimensionFontScale,
+                    spriteScale,
+                  };
+                }
+                """
+            )
+            assert dimension_font["appScale"] == 1.5, dimension_font
+            assert dimension_font["stageScale"] == 1.5, dimension_font
+            assert sprite_scale_before and dimension_font["spriteScale"] > sprite_scale_before * 1.4, dimension_font
+            page.screenshot(path=str(ARTIFACTS / "e2e-dimensions.png"))
+
+            composite_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures[0].id"
+            )
+            renamed_composite = "门架·重命名"
+            page.locator("#composite-name-input").fill(renamed_composite)
+            page.wait_for_timeout(600)
+            assert page.evaluate(
+                "(id) => window.__STRUCTZ__.app.snapshot.compositeStructures.find((item) => item.id === id).name",
+                composite_id,
+            ) == renamed_composite, "composite rename did not update the snapshot"
+            assert renamed_composite in page.locator("#stack-source-select").inner_text()
+
+            page.locator("#coord-origin-select").select_option("zero")
+            page.click("#add-stack-item-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.length === 5"
+            )
+            page.wait_for_timeout(350)
+            auto_stack = page.evaluate(
+                """
+                (name) => {
+                  const app = window.__STRUCTZ__.app;
+                  const item = app.snapshot.stackScene.items.find((entry) => entry.name === name);
+                  const metric = window.__STRUCTZ__.getStackDisplay(app.snapshot).metrics.find(
+                    (entry) => entry.item.id === item.id,
+                  );
+                  return {
+                    id: item.id,
+                    name: item.name,
+                    x: item.x,
+                    y: item.y,
+                    width: metric.width,
+                    depth: metric.depth,
+                  };
+                }
+                """,
+                f"{renamed_composite} 0",
+            )
+            assert auto_stack["name"] == f"{renamed_composite} 0", "stack auto numbering did not start at 0"
+            assert abs(auto_stack["x"] - auto_stack["width"] / 2) < 1e-6, "zero-point X default failed"
+            assert abs(auto_stack["y"] - auto_stack["depth"] / 2) < 1e-6, "zero-point Y default failed"
+            assert float(page.locator('[data-stack-field="x"]').input_value()) == 0
+            page.locator(f'[data-stack-id="{auto_stack["id"]}"] [data-delete-stack]').click(force=True)
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.length === 4"
+            )
+            page.locator("#coord-origin-select").select_option("center")
+
+            page.locator(".object-card").first.click()
+            page.locator('[data-base-field="length"]').fill("8.6")
+            page.wait_for_timeout(700)
+            assert page.locator("#base-dims").inner_text().startswith("8.60"), "base dimensions did not refresh"
+            base_size = page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.base;
+                  const group = stage.content.children[0];
+                  const mesh = group.children.find((child) => child.isMesh);
+                  mesh.geometry.computeBoundingBox();
+                  const box = mesh.geometry.boundingBox;
+                  return {
+                    x: box.max.x - box.min.x,
+                    y: box.max.y - box.min.y,
+                    z: box.max.z - box.min.z,
+                  };
+                }
+                """
+            )
+            assert abs(base_size["x"] - 8.6) < 0.1, f"base preview mesh did not update: {base_size}"
+
+            page.locator('[data-base-field="shapeType"]').select_option("cylinder")
+            page.wait_for_timeout(500)
+            cylinder_shape = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const base = app.snapshot.baseStructures.find((item) => item.id === app.ui.baseId);
+                  const stage = window.__STRUCTZ__.stages.base;
+                  const group = stage.content.children[0];
+                  const mesh = group.children.find((child) => child.isMesh);
+                  mesh.geometry.computeBoundingBox();
+                  const box = mesh.geometry.boundingBox;
+                  return {
+                    shapeType: base.shapeType,
+                    geometryType: mesh.geometry.type,
+                    meshShapeType: mesh.userData.shapeType,
+                    width: box.max.x - box.min.x,
+                    depth: box.max.y - box.min.y,
+                    height: box.max.z - box.min.z,
+                    cardText: document.querySelector('[data-base-id] .object-copy span').textContent,
+                  };
+                }
+                """
+            )
+            assert cylinder_shape["shapeType"] == "cylinder", cylinder_shape
+            assert cylinder_shape["geometryType"] == "CylinderGeometry", cylinder_shape
+            assert cylinder_shape["meshShapeType"] == "cylinder", cylinder_shape
+            assert abs(cylinder_shape["width"] - 8.6) < 0.05, cylinder_shape
+            assert abs(cylinder_shape["depth"] - 5.2) < 0.05, cylinder_shape
+            assert abs(cylinder_shape["height"] - 0.32) < 0.05, cylinder_shape
+            assert cylinder_shape["cardText"].startswith("圆柱体"), cylinder_shape
+
+            page.locator('[data-base-field="shapeType"]').select_option("sphere")
+            page.wait_for_timeout(500)
+            sphere_shape = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const base = app.snapshot.baseStructures.find((item) => item.id === app.ui.baseId);
+                  const mesh = window.__STRUCTZ__.stages.base.content.children[0]
+                    .children.find((child) => child.isMesh);
+                  return {
+                    shapeType: base.shapeType,
+                    geometryType: mesh.geometry.type,
+                    meshShapeType: mesh.userData.shapeType,
+                  };
+                }
+                """
+            )
+            assert sphere_shape == {
+                "shapeType": "sphere",
+                "geometryType": "SphereGeometry",
+                "meshShapeType": "sphere",
+            }, sphere_shape
+            page.locator('[data-base-field="shapeType"]').select_option("box")
+            page.wait_for_timeout(400)
+
+            target_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items[2].id"
+            )
+            target_row = page.locator(f'[data-stack-id="{target_id}"]')
+
+            page.click('[data-view="top"]')
+            page.wait_for_timeout(450)
+            edge_pick = page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  const app = window.__STRUCTZ__.app;
+                  const metrics = window.__STRUCTZ__.getStackDisplay(app.snapshot).metrics;
+                  for (const metric of metrics) {
+                    if (!metric.valid || metric.item.visible === false) continue;
+                    for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                      const point = stage.worldToClient(
+                        metric.x + sx * (metric.width / 2 + 0.45),
+                        metric.y + sy * (metric.depth / 2 + 0.45),
+                        metric.z + metric.height / 2,
+                      );
+                      stage.setPointer({ clientX: point.x, clientY: point.y });
+                      stage.raycaster.setFromCamera(stage.pointer, stage.activeCamera);
+                      const meshHits = stage.raycaster
+                        .intersectObjects(stage.content.children, true)
+                        .filter((hit) => hit.object.isMesh);
+                      if (!meshHits.length) {
+                        return {
+                          picked: stage.pickItem({ clientX: point.x, clientY: point.y }),
+                          candidateItemId: metric.item.id,
+                        };
+                      }
+                    }
+                  }
+                  return { picked: null, candidateItemId: null, noCandidate: true };
+                }
+                """
+            )
+            assert not edge_pick.get("noCandidate"), "could not find an empty area beside a stack item"
+            assert edge_pick["picked"] is None, (
+                f"empty space beside an item still selected it: {edge_pick}"
+            )
+            target_row.click()
+            target_original = item_metric(page, target_id)
+            page.locator('[data-stack-field="x"]').fill("0.1")
+            page.locator('[data-stack-field="y"]').fill("0.1")
+            page.wait_for_timeout(400)
+            positions_before_jitter = page.evaluate(
+                """
+                () => Object.fromEntries(
+                  window.__STRUCTZ__.app.snapshot.stackScene.items.map((item) => [
+                    item.id,
+                    { x: item.x, y: item.y, z: item.z },
+                  ])
+                )
+                """
+            )
+            other_stack_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items[3].id"
+            )
+            page.locator(f'[data-stack-id="{other_stack_id}"]').click()
+            jitter_click(page, target_id)
+            selected_after_jitter = page.evaluate(
+                "() => window.__STRUCTZ__.app.ui.stackId"
+            )
+            positions_after_jitter = page.evaluate(
+                """
+                () => Object.fromEntries(
+                  window.__STRUCTZ__.app.snapshot.stackScene.items.map((item) => [
+                    item.id,
+                    { x: item.x, y: item.y, z: item.z },
+                  ])
+                )
+                """
+            )
+            assert selected_after_jitter is not None, "3D jitter click did not select a stack item"
+            assert positions_after_jitter == positions_before_jitter, (
+                f"selection click drifted the stack item: {positions_before_jitter} -> {positions_after_jitter}"
+            )
+            target_row.click()
+            page.locator('[data-stack-field="x"]').fill(str(target_original["x"]))
+            page.locator('[data-stack-field="y"]').fill(str(target_original["y"]))
+            page.wait_for_timeout(400)
+            before_top = item_metric(page, target_id)
+            drag(page, target_id, 72, 28)
+            after_top = item_metric(page, target_id)
+            assert abs(after_top["x"] - before_top["x"]) > 0.2, f"top drag X failed: {before_top} -> {after_top}"
+            assert abs(after_top["y"] - before_top["y"]) > 0.1, f"top drag Y failed: {before_top} -> {after_top}"
+            page.screenshot(path=str(ARTIFACTS / "e2e-top.png"))
+
+            page.locator('[data-stack-field="x"]').fill("12")
+            page.locator('[data-stack-field="y"]').fill("0")
+            page.wait_for_timeout(500)
+            numeric = item_metric(page, target_id)
+            assert numeric["x"] == 12 and numeric["y"] == 0, f"numeric edit failed: {numeric}"
+
+            page.click('[data-view="front"]')
+            page.wait_for_timeout(450)
+            target_row.click()
+            before_front = item_metric(page, target_id)
+            drag(page, target_id, 36, 0)
+            after_front = item_metric(page, target_id)
+            assert abs(after_front["x"] - before_front["x"]) > 0.1, "front drag did not change X"
+            assert abs(after_front["z"] - before_front["z"]) < 1e-6, "automatic Z changed during front drag"
+
+            page.locator('[data-stack-field="y"]').fill("8")
+            page.wait_for_timeout(350)
+            page.click('[data-view="left"]')
+            page.wait_for_timeout(450)
+            target_row.click()
+            before_left = item_metric(page, target_id)
+            drag(page, target_id, 36, -36)
+            after_left = item_metric(page, target_id)
+            assert abs(after_left["y"] - before_left["y"]) > 0.1, "left drag did not change Y"
+            assert abs(after_left["z"] - before_left["z"]) < 1e-6, "automatic Z changed during left drag"
+
+            page.click('[data-view="back"]')
+            page.wait_for_timeout(450)
+            target_row.click()
+            before_back = item_metric(page, target_id)
+            drag(page, target_id, -36, 0)
+            after_back = item_metric(page, target_id)
+            assert abs(after_back["x"] - before_back["x"]) > 0.1, "back drag did not change X"
+            assert abs(after_back["z"] - before_back["z"]) < 1e-6, "automatic Z changed during back drag"
+            page.screenshot(path=str(ARTIFACTS / "e2e-back.png"))
+
+            page.click('[data-view="right"]')
+            page.wait_for_timeout(450)
+            target_row.click()
+            before_right = item_metric(page, target_id)
+            drag(page, target_id, 36, -36)
+            after_right = item_metric(page, target_id)
+            assert abs(after_right["y"] - before_right["y"]) > 0.1, "right drag did not change Y"
+            assert abs(after_right["z"] - before_right["z"]) < 1e-6, "automatic Z changed during right drag"
+            page.screenshot(path=str(ARTIFACTS / "e2e-right.png"))
+
+            page.click('[data-view="bottom"]')
+            page.wait_for_timeout(450)
+            target_row.click()
+            before_bottom = item_metric(page, target_id)
+            drag(page, target_id, 60, -30)
+            after_bottom = item_metric(page, target_id)
+            assert abs(after_bottom["x"] - before_bottom["x"]) > 0.15, "bottom drag did not change X"
+            assert abs(after_bottom["y"] - before_bottom["y"]) > 0.1, "bottom drag did not change Y"
+            assert abs(after_bottom["z"] - before_bottom["z"]) < 1e-6, "automatic Z changed during bottom drag"
+            bottom_floor = page.evaluate(
+                """
+                () => ({
+                  grid: window.__STRUCTZ__.stages.stack.grid.visible,
+                  shadowPlane: window.__STRUCTZ__.stages.stack.shadowPlane.visible,
+                })
+                """
+            )
+            assert bottom_floor == {"grid": False, "shadowPlane": False}, bottom_floor
+            page.screenshot(path=str(ARTIFACTS / "e2e-bottom.png"))
+
+            page.locator("label.auto-toggle:has(#auto-stack-toggle)").click()
+            page.wait_for_function(
+                "() => !document.getElementById('auto-stack-toggle').checked"
+            )
+            page.wait_for_timeout(350)
+            page.click('[data-view="left"]')
+            target_row.click()
+            before_manual = item_metric(page, target_id)
+            drag(page, target_id, 0, -60)
+            after_manual = item_metric(page, target_id)
+            assert after_manual["z"] > before_manual["z"] + 0.1, "manual Z drag failed"
+
+            page.click('[data-view="back"]')
+            target_row.click()
+            before_back_manual = item_metric(page, target_id)
+            drag(page, target_id, 0, -45)
+            after_back_manual = item_metric(page, target_id)
+            assert after_back_manual["z"] > before_back_manual["z"] + 0.1, "manual back-view Z drag failed"
+
+            page.click('[data-view="right"]')
+            target_row.click()
+            before_right_manual = item_metric(page, target_id)
+            drag(page, target_id, 0, -45)
+            after_right_manual = item_metric(page, target_id)
+            assert after_right_manual["z"] > before_right_manual["z"] + 0.1, "manual right-view Z drag failed"
+
+            page.locator('[data-stack-field="z"]').fill("2.5")
+            page.wait_for_timeout(450)
+            manual_numeric = item_metric(page, target_id)
+            assert abs(manual_numeric["z"] - 2.5) < 1e-6, f"manual Z edit failed: {manual_numeric}"
+
+            page.locator("label.auto-toggle:has(#auto-stack-toggle)").click()
+            page.wait_for_function(
+                "() => document.getElementById('auto-stack-toggle').checked"
+            )
+            page.wait_for_timeout(450)
+            auto_again = item_metric(page, target_id)
+            assert abs(auto_again["z"]) < 1e-6, f"automatic Z did not recompute: {auto_again}"
+
+            first_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items[0].id"
+            )
+            page.locator(f'[data-stack-id="{first_id}"] [data-direction="1"]').click()
+            page.wait_for_timeout(350)
+            order_after_down = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.map((item) => item.id)"
+            )
+            assert order_after_down[1] == first_id, "stack order down failed"
+            page.locator(f'[data-stack-id="{first_id}"] [data-direction="-1"]').click()
+            page.wait_for_timeout(350)
+            order_restored = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.map((item) => item.id)"
+            )
+            assert order_restored[0] == first_id, "stack order up failed"
+
+            target_row.click()
+            renamed_stack = "自定义堆叠实例"
+            page.locator('[data-stack-field="name"]').fill(renamed_stack)
+            page.locator('[data-stack-field="rotationZ"]').select_option("90")
+            page.locator('[data-stack-field="mirrorX"]').check()
+            page.locator('[data-stack-field="mirrorY"]').check()
+            page.wait_for_timeout(500)
+            stack_flags = page.evaluate(
+                """
+                (id) => {
+                  const item = window.__STRUCTZ__.app.snapshot.stackScene.items.find((entry) => entry.id === id);
+                  return {
+                    name: item.name,
+                    visible: item.visible,
+                    rotationZ: item.rotationZ,
+                    mirrorX: item.mirrorX,
+                    mirrorY: item.mirrorY,
+                  };
+                }
+                """,
+                target_id,
+            )
+            assert stack_flags == {
+                "name": renamed_stack,
+                "visible": True,
+                "rotationZ": 90,
+                "mirrorX": True,
+                "mirrorY": True,
+            }, f"stack transform edits failed: {stack_flags}"
+
+            page.locator('[data-stack-field="visible"]').uncheck()
+            page.wait_for_timeout(450)
+            assert not page.evaluate(
+                "(id) => window.__STRUCTZ__.stages.stack.groups.has(id)", target_id
+            ), "hidden stack item was still rendered"
+            assert page.locator(f'[data-stack-id="{target_id}"]').get_attribute("class").find("is-hidden") >= 0
+            page.locator('[data-stack-field="visible"]').check()
+            page.wait_for_timeout(450)
+            assert page.evaluate(
+                "(id) => window.__STRUCTZ__.stages.stack.groups.has(id)", target_id
+            ), "shown stack item was not restored"
+
+            selected_stack_ids = [target_id, first_id]
+            expected_instance_count = page.evaluate(
+                """
+                (ids) => {
+                  const app = window.__STRUCTZ__.app;
+                  const selected = new Set(ids);
+                  return window.__STRUCTZ__.getStackDisplay(app.snapshot).renderItems
+                    .filter((entry) => selected.has(entry.metric.item.id))
+                    .reduce((count, entry) => count + entry.boxes.length, 0);
+                }
+                """,
+                selected_stack_ids,
+            )
+            for item_id in selected_stack_ids:
+                page.locator(f'[data-select-stack="{item_id}"]').check()
+            page.wait_for_timeout(250)
+            assert page.locator("#stack-selection-count").inner_text() == "已选 2"
+            assert page.locator("#make-composite-btn").is_enabled(), "multi-select composite button stayed disabled"
+            composite_count_before = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures.length"
+            )
+            page.click("#make-composite-btn")
+            page.wait_for_function(
+                "(count) => window.__STRUCTZ__.app.snapshot.compositeStructures.length === count + 1",
+                arg=composite_count_before,
+            )
+            page.wait_for_timeout(500)
+            generated_composite = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures.at(-1)"
+            )
+            assert len(generated_composite["instances"]) == expected_instance_count, (
+                "multi-select composite did not flatten all selected boxes"
+            )
+            assert min(item["z"] for item in generated_composite["instances"]) == 0
+            merged_composite_name = "堆叠组合·验收"
+            page.locator("#composite-name-input").fill(merged_composite_name)
+            page.wait_for_timeout(450)
+            assert page.locator("#stack-selection-count").inner_text() == "已选 0"
+            assert merged_composite_name in page.locator("#stack-source-select").inner_text()
+
+            imported_base_name = "E2E导入柱"
+            base_import_path = temp_dir / "e2e-import-base.csv"
+            base_import_path.write_text(
+                "\ufeff名称,长,宽,高,颜色,备注\r\n"
+                f"{imported_base_name},1.4,1.4,2.2,#abc,CSV导入\r\n",
+                encoding="utf-8",
+            )
+            page.locator("#base-file-input").set_input_files(str(base_import_path))
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length === 7"
+            )
+            imported_base = page.evaluate(
+                "(name) => window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.name === name)",
+                imported_base_name,
+            )
+            assert imported_base and imported_base["color"] == "#AABBCC"
+
+            composite_import_path = temp_dir / "e2e-import-composite.json"
+            composite_import_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "name": "E2E导入组合",
+                            "instances": [
+                                {
+                                    "name": "CSV柱实例",
+                                    "baseStructureName": imported_base_name,
+                                    "x": 0,
+                                    "y": 0,
+                                    "z": 0,
+                                    "rotationZ": 90,
+                                }
+                            ],
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            page.locator("#composite-file-input").set_input_files(str(composite_import_path))
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures.length === 5"
+            )
+            imported_composite = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures.find((item) => item.name === 'E2E导入组合')"
+            )
+            assert imported_composite["instances"][0]["baseStructureId"] == imported_base["id"]
+
+            page.wait_for_timeout(700)
+            export_path = ARTIFACTS / "e2e-export.json"
+            with page.expect_download(timeout=15000) as download_info:
+                page.click("#export-btn")
+            download_info.value.save_as(str(export_path))
+            export_payload = json.loads(export_path.read_text(encoding="utf-8"))
+            assert len(export_payload["baseStructures"]) == 7
+            assert len(export_payload["compositeStructures"]) == 5
+            assert len(export_payload["stackScene"]["items"]) == 4
+            exported_target = next(
+                item for item in export_payload["stackScene"]["items"] if item["id"] == target_id
+            )
+            assert exported_target["name"] == renamed_stack
+            assert exported_target["rotationZ"] == 90
+            assert exported_target["mirrorX"] is True and exported_target["mirrorY"] is True
+            assert exported_target["showDimensions"] is True
+
+            page.locator("#project-file-input").set_input_files(str(export_path))
+            page.wait_for_selector(".toast.is-success", timeout=10000)
+            page.wait_for_timeout(700)
+            imported_name = page.evaluate("() => window.__STRUCTZ__.app.snapshot.project.name")
+            assert imported_name == export_payload["project"]["name"], "UI project import failed"
+            dimension_item_name = next(
+                item["name"]
+                for item in export_payload["stackScene"]["items"]
+                if item["id"] == dimension_item_id
+            )
+            target_id = page.evaluate(
+                "(name) => window.__STRUCTZ__.app.snapshot.stackScene.items"
+                ".find((item) => item.name === name)?.id",
+                renamed_stack,
+            )
+            dimension_item_id = page.evaluate(
+                "(name) => window.__STRUCTZ__.app.snapshot.stackScene.items"
+                ".find((item) => item.name === name)?.id",
+                dimension_item_name,
+            )
+            composite_id = page.evaluate(
+                "(name) => window.__STRUCTZ__.app.snapshot.compositeStructures"
+                ".find((item) => item.name === name)?.id",
+                renamed_composite,
+            )
+            assert target_id and dimension_item_id and composite_id, (
+                "project import did not preserve item and composite references"
+            )
+
+            page.click('[data-view="top"]')
+            page.wait_for_timeout(450)
+            top_dimensions = page.evaluate(
+                """
+                () => window.__STRUCTZ__.stages.stack.dimensionLayer.children.map((group) => {
+                  const line = group.children.find((child) => child.isLine);
+                  const points = line.geometry.attributes.position.array;
+                  const dx = Math.abs(points[3] - points[0]);
+                  const dy = Math.abs(points[4] - points[1]);
+                  return dx >= dy ? 'x' : 'y';
+                })
+                """
+            )
+            assert top_dimensions and set(top_dimensions) == {"x", "y"}, top_dimensions
+
+            shadow_capture_probe = page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  const renderer = stage.renderer;
+                  const shadowBefore = renderer.shadowMap.enabled;
+                  const planeBefore = stage.shadowPlane?.visible;
+                  const originalRender = renderer.render.bind(renderer);
+                  let shadowsDisabledDuringRender = null;
+                  let planeHiddenDuringRender = null;
+                  renderer.render = (scene, camera) => {
+                    shadowsDisabledDuringRender = renderer.shadowMap.enabled === false;
+                    planeHiddenDuringRender = stage.shadowPlane?.visible === false;
+                    originalRender(scene, camera);
+                  };
+                  try {
+                    stage.captureImage({ width: 900, height: 600, shadows: false });
+                  } finally {
+                    renderer.render = originalRender;
+                  }
+                  return {
+                    shadowsDisabledDuringRender,
+                    planeHiddenDuringRender,
+                    shadowRestored: renderer.shadowMap.enabled === shadowBefore,
+                    planeRestored: stage.shadowPlane?.visible === planeBefore,
+                  };
+                }
+                """
+            )
+            assert shadow_capture_probe == {
+                "shadowsDisabledDuringRender": True,
+                "planeHiddenDuringRender": True,
+                "shadowRestored": True,
+                "planeRestored": True,
+            }, shadow_capture_probe
+
+            page.click('[data-view="front"]')
+            page.wait_for_timeout(450)
+            front_dimensions = page.evaluate(
+                """
+                () => window.__STRUCTZ__.stages.stack.dimensionLayer.children.map((group) => {
+                  const line = group.children.find((child) => child.isLine);
+                  const points = line.geometry.attributes.position.array;
+                  return Math.abs(points[3] - points[0]) >= Math.abs(points[4] - points[1]) ? 'x' : 'y';
+                })
+                """
+            )
+            assert front_dimensions and set(front_dimensions) == {"x"}, front_dimensions
+
+            page.click('[data-view="left"]')
+            page.wait_for_timeout(450)
+            left_dimensions = page.evaluate(
+                """
+                () => window.__STRUCTZ__.stages.stack.dimensionLayer.children.map((group) => {
+                  const line = group.children.find((child) => child.isLine);
+                  const points = line.geometry.attributes.position.array;
+                  return Math.abs(points[3] - points[0]) >= Math.abs(points[4] - points[1]) ? 'x' : 'y';
+                })
+                """
+            )
+            assert left_dimensions and set(left_dimensions) == {"y"}, left_dimensions
+
+            page.click('[data-view="back"]')
+            page.wait_for_timeout(450)
+            back_dimensions = page.evaluate(
+                """
+                () => window.__STRUCTZ__.stages.stack.dimensionLayer.children.map((group) => {
+                  const line = group.children.find((child) => child.isLine);
+                  const points = line.geometry.attributes.position.array;
+                  return Math.abs(points[3] - points[0]) >= Math.abs(points[4] - points[1]) ? 'x' : 'y';
+                })
+                """
+            )
+            assert back_dimensions and set(back_dimensions) == {"x"}, back_dimensions
+
+            page.click('[data-view="right"]')
+            page.wait_for_timeout(450)
+            right_dimensions = page.evaluate(
+                """
+                () => window.__STRUCTZ__.stages.stack.dimensionLayer.children.map((group) => {
+                  const line = group.children.find((child) => child.isLine);
+                  const points = line.geometry.attributes.position.array;
+                  return Math.abs(points[3] - points[0]) >= Math.abs(points[4] - points[1]) ? 'x' : 'y';
+                })
+                """
+            )
+            assert right_dimensions and set(right_dimensions) == {"y"}, right_dimensions
+
+            page.click('[data-view="bottom"]')
+            page.wait_for_timeout(450)
+            bottom_dimensions = page.evaluate(
+                """
+                () => window.__STRUCTZ__.stages.stack.dimensionLayer.children.map((group) => {
+                  const line = group.children.find((child) => child.isLine);
+                  const points = line.geometry.attributes.position.array;
+                  return Math.abs(points[3] - points[0]) >= Math.abs(points[4] - points[1]) ? 'x' : 'y';
+                })
+                """
+            )
+            assert bottom_dimensions and set(bottom_dimensions) == {"x", "y"}, bottom_dimensions
+
+            page.click('[data-view="perspective"]')
+            page.wait_for_timeout(500)
+            restored_floor = page.evaluate(
+                """
+                () => ({
+                  grid: window.__STRUCTZ__.stages.stack.grid.visible,
+                  shadowPlane: window.__STRUCTZ__.stages.stack.shadowPlane.visible,
+                })
+                """
+            )
+            assert restored_floor == {"grid": True, "shadowPlane": True}, restored_floor
+            capture_probe = page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  const originalRender = stage.renderer.render.bind(stage.renderer);
+                  let gridHiddenDuringRender = null;
+                  stage.renderer.render = (scene, camera) => {
+                    gridHiddenDuringRender = stage.grid.visible === false;
+                    originalRender(scene, camera);
+                  };
+                  const capture = stage.captureImage({ width: 1600, height: 900 });
+                  stage.renderer.render = originalRender;
+                  return {
+                    width: capture.width,
+                    height: capture.height,
+                    gridHiddenDuringRender,
+                    gridRestored: stage.grid.visible,
+                    dataPrefix: capture.dataUrl.slice(0, 23),
+                  };
+                }
+                """
+            )
+            assert capture_probe["gridHiddenDuringRender"] is True, capture_probe
+            assert capture_probe["gridRestored"] is True, capture_probe
+            assert capture_probe["dataPrefix"] == "data:image/jpeg;base64,", capture_probe
+            assert capture_probe["width"] < 1600 or capture_probe["height"] < 900, (
+                f"captured image was not cropped: {capture_probe}"
+            )
+            camera_before_export = page.evaluate(
+                "() => window.__STRUCTZ__.stages.stack.perspectiveCamera.position.toArray()"
+            )
+            page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  window.__pptxCaptureCalls = [];
+                  const originalCapture = stage.captureImage.bind(stage);
+                  stage.captureImage = (options = {}) => {
+                    const call = {
+                      view: stage.view,
+                      shadows: options.shadows,
+                    };
+                    const capture = originalCapture(options);
+                    call.shadowRestored = stage.renderer.shadowMap.enabled;
+                    call.planeRestored = stage.shadowPlane?.visible;
+                    window.__pptxCaptureCalls.push(call);
+                    return capture;
+                  };
+                  window.__restorePptxCaptureProbe = () => {
+                    stage.captureImage = originalCapture;
+                  };
+                }
+                """
+            )
+            pptx_path = ARTIFACTS / "e2e-stack-views.pptx"
+            with page.expect_download(timeout=120000) as download_info:
+                page.click("#views-pptx-btn")
+            download_info.value.save_as(str(pptx_path))
+            pptx_capture_calls = page.evaluate(
+                """
+                () => {
+                  window.__restorePptxCaptureProbe();
+                  return window.__pptxCaptureCalls;
+                }
+                """
+            )
+            assert [call["view"] for call in pptx_capture_calls] == [
+                "perspective",
+                "top",
+                "front",
+                "left",
+                "perspective",
+                "perspective",
+            ], pptx_capture_calls
+            assert all(call["shadows"] is False for call in pptx_capture_calls if call["view"] == "top")
+            assert all(call["shadows"] is True for call in pptx_capture_calls if call["view"] != "top")
+            assert all(call["shadowRestored"] is True for call in pptx_capture_calls)
+            assert pptx_path.read_bytes().startswith(b"PK"), "PPTX export is not an Office archive"
+            with zipfile.ZipFile(pptx_path) as archive:
+                slide_names = sorted(
+                    name
+                    for name in archive.namelist()
+                    if name.startswith("ppt/slides/slide") and name.endswith(".xml")
+                )
+                assert len(slide_names) == 6, f"expected six view slides, got {len(slide_names)}"
+                assert all(
+                    "<p:pic>" in archive.read(name).decode("utf-8") for name in slide_names
+                ), "one or more view slides are missing their screenshot"
+            camera_after_export = page.evaluate(
+                "() => window.__STRUCTZ__.stages.stack.perspectiveCamera.position.toArray()"
+            )
+            assert all(
+                abs(after - before) < 1e-6
+                for before, after in zip(camera_before_export, camera_after_export)
+            ), "view export changed the user's current camera"
+
+            persisted_before = item_metric(page, target_id)
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector(".stack-row", timeout=15000)
+            page.wait_for_timeout(700)
+            persisted_after = item_metric(page, target_id)
+            assert abs(persisted_after["x"] - persisted_before["x"]) < 1e-6
+            assert abs(persisted_after["y"] - persisted_before["y"]) < 1e-6
+            assert abs(persisted_after["z"] - persisted_before["z"]) < 1e-6
+            persisted_flags = page.evaluate(
+                """
+                (id) => {
+                  const item = window.__STRUCTZ__.app.snapshot.stackScene.items.find((entry) => entry.id === id);
+                  return { name: item.name, visible: item.visible, rotationZ: item.rotationZ, mirrorX: item.mirrorX, mirrorY: item.mirrorY };
+                }
+                """,
+                target_id,
+            )
+            assert persisted_flags == stack_flags, f"stack presentation flags were not persisted: {persisted_flags}"
+            assert page.evaluate(
+                "(id) => window.__STRUCTZ__.app.snapshot.compositeStructures.find((item) => item.id === id).name",
+                composite_id,
+            ) == renamed_composite, "composite rename was not persisted"
+            persisted_dimensions = page.evaluate(
+                """
+                (id) => ({
+                  enabled: window.__STRUCTZ__.app.ui.showDimensions,
+                  annotations: window.__STRUCTZ__.stages.stack.dimensionLayer.children.length,
+                  fontScale: window.__STRUCTZ__.app.ui.dimensionFontScale,
+                  stageFontScale: window.__STRUCTZ__.stages.stack.dimensionFontScale,
+                  fontSelect: document.getElementById('dimension-font-select').value,
+                  itemShowDimensions: window.__STRUCTZ__.app.snapshot.stackScene.items.find((item) => item.id === id).showDimensions,
+                })
+                """,
+                dimension_item_id,
+            )
+            assert persisted_dimensions["enabled"] is True, "dimension display setting was not persisted"
+            assert persisted_dimensions["annotations"] >= 2, persisted_dimensions
+            assert persisted_dimensions["fontScale"] == 1.5, persisted_dimensions
+            assert persisted_dimensions["stageFontScale"] == 1.5, persisted_dimensions
+            assert persisted_dimensions["fontSelect"] == "1.5", persisted_dimensions
+            assert persisted_dimensions["itemShowDimensions"] is False, persisted_dimensions
+
+            original_project_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.project.id"
+            )
+            page.locator(".object-card").first.click()
+            shared_base_name = "E2E共享圆柱"
+            page.locator('[data-base-field="name"]').fill(shared_base_name)
+            page.locator('[data-base-field="shapeType"]').select_option("cylinder")
+            page.wait_for_timeout(650)
+            shared_source = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const base = app.snapshot.baseStructures.find((item) => item.id === app.ui.baseId);
+                  return { id: base.id, shapeType: base.shapeType, length: base.length, width: base.width, height: base.height };
+                }
+                """
+            )
+            page.click("#shared-library-btn")
+            page.wait_for_selector(".shared-modal", timeout=10000)
+            page.locator("[data-shared-save]").click()
+            page.wait_for_selector(".shared-item", timeout=10000)
+            assert shared_base_name in page.locator("#shared-list").inner_text()
+            page.locator("[data-shared-close]").click()
+
+            page.click("#new-project-btn")
+            page.wait_for_function(
+                "(id) => window.__STRUCTZ__.app.snapshot.project.id !== id",
+                arg=original_project_id,
+                timeout=15000,
+            )
+            page.wait_for_timeout(500)
+            new_project_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.project.id"
+            )
+            assert new_project_id != original_project_id
+            assert page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length"
+            ) == 0, "new project was not empty"
+            page.locator("#project-name").fill("E2E 多项目")
+            page.wait_for_timeout(650)
+
+            page.locator("#new-base-shape").select_option("cylinder")
+            page.click("#add-base-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length === 1"
+            )
+            page.locator("#new-base-shape").select_option("sphere")
+            page.click("#add-base-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length === 2"
+            )
+            created_shape_types = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.map((item) => item.shapeType)"
+            )
+            assert created_shape_types == ["cylinder", "sphere"], created_shape_types
+            assert page.evaluate(
+                "() => window.__STRUCTZ__.stages.base.content.children[0].children.find((child) => child.isMesh).geometry.type"
+            ) == "SphereGeometry", "sphere creation entry did not render a sphere"
+
+            page.click("#shared-library-btn")
+            page.wait_for_selector(".shared-item", timeout=10000)
+            assert shared_base_name in page.locator("#shared-list").inner_text()
+            page.locator("[data-add-shared]").first.click()
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length === 3"
+            )
+            page.wait_for_timeout(450)
+            shared_copy = page.evaluate(
+                """
+                (name) => {
+                  const base = window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.name === name);
+                  return { id: base.id, shapeType: base.shapeType, length: base.length, width: base.width, height: base.height };
+                }
+                """,
+                shared_base_name,
+            )
+            assert shared_copy["id"] != shared_source["id"], "shared component was not copied into the project"
+            for field in ("shapeType", "length", "width", "height"):
+                assert shared_copy[field] == shared_source[field], (field, shared_copy, shared_source)
+
+            new_project_base_ids = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.map((item) => item.id)"
+            )
+            page.click("#save-as-project-btn")
+            page.wait_for_function(
+                "(id) => window.__STRUCTZ__.app.snapshot.project.id !== id",
+                arg=new_project_id,
+                timeout=15000,
+            )
+            page.wait_for_timeout(600)
+            copied_project_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.project.id"
+            )
+            assert copied_project_id not in {original_project_id, new_project_id}
+            copied_project_base_ids = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.map((item) => item.id)"
+            )
+            assert len(copied_project_base_ids) == 3
+            assert set(copied_project_base_ids).isdisjoint(new_project_base_ids), (
+                "save-as did not remap component IDs"
+            )
+            project_options = page.locator("#project-select option").all_inner_texts()
+            assert "E2E 多项目" in project_options
+            assert any("E2E 多项目 副本" in name for name in project_options), project_options
+
+            page.locator("#project-select").select_option(original_project_id)
+            page.wait_for_function(
+                "(id) => window.__STRUCTZ__.app.snapshot.project.id === id",
+                arg=original_project_id,
+                timeout=15000,
+            )
+            page.wait_for_timeout(700)
+            restored_project = page.evaluate(
+                """
+                () => ({
+                  bases: window.__STRUCTZ__.app.snapshot.baseStructures.length,
+                  composites: window.__STRUCTZ__.app.snapshot.compositeStructures.length,
+                  stack: window.__STRUCTZ__.app.snapshot.stackScene.items.length,
+                  hasSharedBase: window.__STRUCTZ__.app.snapshot.baseStructures.some(
+                    (item) => item.name === 'E2E共享圆柱',
+                  ),
+                })
+                """
+            )
+            assert restored_project == {
+                "bases": 7,
+                "composites": 5,
+                "stack": 4,
+                "hasSharedBase": True,
+            }, restored_project
+
+            page.click('[data-view="perspective"]')
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(ARTIFACTS / "e2e-final.png"))
+            context.close()
+            browser.close()
+
+        if errors:
+            raise AssertionError("Browser errors:\n" + "\n".join(errors))
+        print(
+            "E2E OK: zero-based stack naming, center/zero coordinates, base CSV and composite "
+            "JSON import, multi-select composite creation, composite rename, stack "
+            "rename/hide/rotate/mirror, per-instance XY dimension toggles, adjustable "
+            "dimension font, drag/Z edits, "
+            "top-view shadow-free six-view PPTX export, front/back/left/right/bottom "
+            "dimension axes and drag planes, "
+            "shape creation entries, multi-project switching/save-as, shared components, "
+            "persistence"
+        )
+    except Exception:
+        log_handle.flush()
+        if log_path.exists():
+            print("\n--- server log ---")
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-6000:])
+        raise
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait(timeout=5)
+        log_handle.close()
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

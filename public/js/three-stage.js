@@ -1,0 +1,1115 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { clamp, snapValue } from './geometry.js';
+
+
+const ACCENT = 0xe15632;
+const AXIS_COLORS = {
+  x: 0xcf5b3c,
+  y: 0x4f7a61,
+  z: 0x536f95,
+};
+const DIMENSION_COLOR = 0x2b2c26;
+const DIMENSION_SELECTED_COLOR = 0xe15632;
+const DRAG_START_DISTANCE = 4;
+const SHAPE_TYPES = new Set(['box', 'sphere', 'cylinder']);
+const ORTHOGRAPHIC_VIEWS = new Set(['top', 'bottom', 'front', 'back', 'left', 'right']);
+
+
+function makeLabel(text, color) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 96;
+  canvas.height = 96;
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, 96, 96);
+  context.font = '700 54px Bahnschrift, Arial, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = color;
+  context.fillText(text, 48, 50);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.setScalar(0.32);
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
+
+function normalizedShapeType(value) {
+  return SHAPE_TYPES.has(value) ? value : 'box';
+}
+
+
+function createBaseGeometry(box) {
+  const shapeType = normalizedShapeType(box.shapeType);
+  const length = Math.max(0.001, Number(box.length) || 0.001);
+  const width = Math.max(0.001, Number(box.width) || 0.001);
+  const height = Math.max(0.001, Number(box.height) || 0.001);
+
+  if (shapeType === 'sphere') {
+    const geometry = new THREE.SphereGeometry(1, 48, 32);
+    geometry.scale(length / 2, width / 2, height / 2);
+    return { geometry, shapeType };
+  }
+
+  if (shapeType === 'cylinder') {
+    const geometry = new THREE.CylinderGeometry(1, 1, 1, 48, 1, false);
+    geometry.rotateX(Math.PI / 2);
+    geometry.scale(length / 2, width / 2, height);
+    return { geometry, shapeType };
+  }
+
+  const radius = Math.min(0.045, length * 0.07, width * 0.07, height * 0.08);
+  const geometry = radius > 0.006
+    ? new RoundedBoxGeometry(length, width, height, 2, radius)
+    : new THREE.BoxGeometry(length, width, height);
+  return { geometry, shapeType };
+}
+
+
+function createBaseEdgeGeometry(shapeType, geometry, box) {
+  if (shapeType === 'sphere') return null;
+  if (shapeType === 'cylinder') return new THREE.EdgesGeometry(geometry, 30);
+
+  const edgeSource = new THREE.BoxGeometry(
+    Math.max(0.001, box.length * 1.001),
+    Math.max(0.001, box.width * 1.001),
+    Math.max(0.001, box.height * 1.001),
+  );
+  const edgeGeometry = new THREE.EdgesGeometry(edgeSource, 24);
+  edgeSource.dispose();
+  return edgeGeometry;
+}
+
+
+function createAxes(length = 1.4) {
+  const group = new THREE.Group();
+  group.name = 'axes';
+  const definitions = [
+    { key: 'x', direction: new THREE.Vector3(1, 0, 0), color: AXIS_COLORS.x },
+    { key: 'y', direction: new THREE.Vector3(0, 1, 0), color: AXIS_COLORS.y },
+    { key: 'z', direction: new THREE.Vector3(0, 0, 1), color: AXIS_COLORS.z },
+  ];
+  for (const definition of definitions) {
+    const arrow = new THREE.ArrowHelper(
+      definition.direction,
+      new THREE.Vector3(0, 0, 0.025),
+      length,
+      definition.color,
+      0.24,
+      0.12,
+    );
+    arrow.line.material.depthTest = false;
+    arrow.cone.material.depthTest = false;
+    arrow.renderOrder = 12;
+    group.add(arrow);
+    const label = makeLabel(definition.key.toUpperCase(), `#${definition.color.toString(16)}`);
+    label.position.copy(definition.direction).multiplyScalar(length + 0.23);
+    group.add(label);
+  }
+  return group;
+}
+
+
+function normalizeDimensionFontScale(value) {
+  const scale = Number(value);
+  return Number.isFinite(scale) ? clamp(scale, 0.5, 3) : 1;
+}
+
+
+function makeDimensionLabel(text, color, fontScale = 1) {
+  const canvas = document.createElement('canvas');
+  const resolutionScale = clamp(normalizeDimensionFontScale(fontScale), 1, 2);
+  canvas.width = Math.round(320 * resolutionScale);
+  canvas.height = Math.round(104 * resolutionScale);
+  const context = canvas.getContext('2d');
+  context.scale(resolutionScale, resolutionScale);
+  const label = String(text);
+
+  context.clearRect(0, 0, 320, 104);
+  context.fillStyle = 'rgba(248, 244, 235, 0.94)';
+  context.strokeStyle = color;
+  context.lineWidth = 4;
+  context.beginPath();
+  context.roundRect(4, 12, 312, 80, 26);
+  context.fill();
+  context.stroke();
+  context.font = '700 60px Bahnschrift, Microsoft YaHei, Arial, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = color;
+  context.fillText(label, 160, 53);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.renderOrder = 24;
+  return sprite;
+}
+
+
+function createDimensionAnnotation({ start, end, label, color, labelOffset = 0, fontScale = 1 }) {
+  const group = new THREE.Group();
+  const direction = new THREE.Vector3().subVectors(end, start);
+  const length = direction.length();
+  if (length < 0.001) return null;
+  direction.normalize();
+
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([start, end]),
+    new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  line.renderOrder = 23;
+  group.add(line);
+
+  const arrowLength = clamp(length * 0.055, 0.12, 0.62);
+  const arrowRadius = arrowLength * 0.31;
+  const arrowGeometry = new THREE.ConeGeometry(arrowRadius, arrowLength, 10);
+  const arrowMaterial = new THREE.MeshBasicMaterial({
+    color,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const up = new THREE.Vector3(0, 1, 0);
+  const arrows = [
+    { point: start, outward: direction.clone().negate() },
+    { point: end, outward: direction.clone() },
+  ];
+  for (const arrow of arrows) {
+    const cone = new THREE.Mesh(arrowGeometry.clone(), arrowMaterial.clone());
+    cone.quaternion.setFromUnitVectors(up, arrow.outward);
+    cone.position.copy(arrow.point).addScaledVector(arrow.outward, -arrowLength / 2);
+    cone.renderOrder = 23;
+    group.add(cone);
+  }
+  arrowGeometry.dispose();
+  arrowMaterial.dispose();
+
+  const midpoint = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+  const perpendicular = new THREE.Vector3(-direction.y, direction.x, 0).normalize();
+  midpoint.addScaledVector(perpendicular, labelOffset);
+  const normalizedFontScale = normalizeDimensionFontScale(fontScale);
+  const sprite = makeDimensionLabel(
+    label,
+    `#${color.toString(16).padStart(6, '0')}`,
+    normalizedFontScale,
+  );
+  const labelWidth = clamp(length * 0.42, 1.7, 4.8) * normalizedFontScale;
+  sprite.scale.set(labelWidth, labelWidth / 3.08, 1);
+  sprite.position.copy(midpoint);
+  group.add(sprite);
+  return group;
+}
+
+
+function disposeObject(object) {
+  object.traverse((child) => {
+    if (child.geometry) child.geometry.dispose();
+    if (Array.isArray(child.material)) {
+      child.material.forEach((material) => {
+        material.map?.dispose();
+        material.dispose();
+      });
+    } else if (child.material) {
+      child.material.map?.dispose();
+      child.material.dispose();
+    }
+  });
+}
+
+
+function findOpaqueBounds(context, width, height) {
+  const pixels = context.getImageData(0, 0, width, height).data;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    const rowOffset = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      if (pixels[rowOffset + x * 4 + 3] <= 8) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return {
+    x: minX,
+    y: minY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+  };
+}
+
+
+function defaultBounds() {
+  return {
+    minX: -4,
+    maxX: 4,
+    minY: -4,
+    maxY: 4,
+    minZ: 0,
+    maxZ: 4,
+    width: 8,
+    depth: 8,
+    height: 4,
+    centerX: 0,
+    centerY: 0,
+    centerZ: 2,
+  };
+}
+
+
+export class ThreeStage {
+  constructor(container, options = {}) {
+    this.container = container;
+    this.interactive = options.interactive ?? false;
+    this.orbitEnabled = options.orbit ?? true;
+    this.showAxes = options.axes ?? true;
+    this.snapStep = options.snapStep ?? 0.25;
+    this.autoStackZ = true;
+    this.showDimensions = Boolean(options.showDimensions);
+    this.dimensionFontScale = normalizeDimensionFontScale(options.dimensionFontScale);
+    this.dimensionIds = null;
+    this.selectedId = null;
+    this.onSelect = options.onSelect || (() => {});
+    this.onDrag = options.onDrag || (() => {});
+    this.onDragEnd = options.onDragEnd || (() => {});
+    this.view = 'perspective';
+    this.bounds = defaultBounds();
+    this.itemAnchors = new Map();
+    this.drag = null;
+    this.pointerDown = null;
+    this.pendingPick = null;
+
+    this.scene = new THREE.Scene();
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.canvas = this.renderer.domElement;
+    this.canvas.tabIndex = 0;
+    this.container.appendChild(this.canvas);
+
+    this.perspectiveCamera = new THREE.PerspectiveCamera(34, 1, 0.1, 2000);
+    this.perspectiveCamera.up.set(0, 0, 1);
+    this.perspectiveCamera.position.set(10, -13, 9);
+
+    this.orthoCamera = new THREE.OrthographicCamera(-8, 8, 8, -8, 0.1, 2000);
+    this.orthoCamera.up.set(0, 0, 1);
+    this.activeCamera = this.perspectiveCamera;
+
+    this.controls = new OrbitControls(this.perspectiveCamera, this.canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.screenSpacePanning = true;
+    this.controls.minDistance = 2;
+    this.controls.maxDistance = 100;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.target.set(0, 0, 1.4);
+    this.controls.enabled = this.orbitEnabled;
+
+    this.scene.add(new THREE.HemisphereLight(0xfffcf4, 0x8c877b, 1.75));
+    const key = new THREE.DirectionalLight(0xfff8eb, 2.9);
+    key.position.set(8, -10, 18);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.left = -24;
+    key.shadow.camera.right = 24;
+    key.shadow.camera.top = 24;
+    key.shadow.camera.bottom = -24;
+    key.shadow.camera.near = 0.1;
+    key.shadow.camera.far = 70;
+    key.shadow.bias = -0.00035;
+    key.shadow.normalBias = 0.02;
+    this.scene.add(key);
+
+    const fill = new THREE.DirectionalLight(0xffd9bf, 0.66);
+    fill.position.set(-12, 8, 9);
+    this.scene.add(fill);
+    const rim = new THREE.DirectionalLight(0xc5d6ff, 0.5);
+    rim.position.set(2, 14, 10);
+    this.scene.add(rim);
+
+    this.shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(120, 120),
+      new THREE.ShadowMaterial({ color: 0x40382a, opacity: 0.17 }),
+    );
+    this.shadowPlane.position.z = -0.01;
+    this.shadowPlane.receiveShadow = true;
+    this.scene.add(this.shadowPlane);
+
+    this.grid = new THREE.GridHelper(40, 40, 0xbfb7a7, 0xd7d1c4);
+    this.grid.rotation.x = Math.PI / 2;
+    this.grid.position.z = 0.003;
+    this.grid.material.transparent = true;
+    this.grid.material.opacity = 0.56;
+    this.scene.add(this.grid);
+
+    if (this.showAxes) {
+      this.axes = createAxes(1.15);
+      this.scene.add(this.axes);
+    }
+
+    this.content = new THREE.Group();
+    this.scene.add(this.content);
+
+    this.dimensionLayer = new THREE.Group();
+    this.dimensionLayer.name = 'dimension-annotations';
+    this.scene.add(this.dimensionLayer);
+
+    this.selectionBox = new THREE.Box3();
+    this.selectionHelper = new THREE.Box3Helper(this.selectionBox, ACCENT);
+    this.selectionHelper.material.depthTest = false;
+    this.selectionHelper.material.transparent = true;
+    this.selectionHelper.material.opacity = 0.92;
+    this.selectionHelper.renderOrder = 30;
+    this.selectionHelper.visible = false;
+    this.scene.add(this.selectionHelper);
+
+    this.raycaster = new THREE.Raycaster();
+    this.pointer = new THREE.Vector2();
+    this.dragPlane = new THREE.Plane();
+    this.tempPoint = new THREE.Vector3();
+
+    this.bindEvents();
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(this.container);
+    this.resize();
+    this.animate();
+  }
+
+
+  resize() {
+    const rect = this.container.getBoundingClientRect();
+    const width = Math.max(1, Math.floor(rect.width));
+    const height = Math.max(1, Math.floor(rect.height));
+    this.width = width;
+    this.height = height;
+    this.renderer.setSize(width, height, false);
+    this.perspectiveCamera.aspect = width / height;
+    this.perspectiveCamera.updateProjectionMatrix();
+    if (this.view !== 'perspective') {
+      this.applyOrthoCamera();
+    }
+  }
+
+
+  animate() {
+    const loop = () => {
+      this.animationFrame = requestAnimationFrame(loop);
+      if (this.controls.enabled) this.controls.update();
+      this.renderer.render(this.scene, this.activeCamera);
+    };
+    loop();
+  }
+
+
+  clearContent() {
+    for (const child of [...this.content.children]) {
+      this.content.remove(child);
+      disposeObject(child);
+    }
+    this.clearDimensions();
+    this.groups = new Map();
+    this.dimensionGroups = new Map();
+    this.selectionHelper.visible = false;
+  }
+
+
+  clearDimensions() {
+    for (const child of [...this.dimensionLayer.children]) {
+      this.dimensionLayer.remove(child);
+      disposeObject(child);
+    }
+  }
+
+
+  buildDimensions(dimensionGroups = this.dimensionGroups, selectedId = this.selectedId) {
+    this.clearDimensions();
+    if (!this.showDimensions || !dimensionGroups?.size) return;
+
+    for (const [itemId, entry] of dimensionGroups) {
+      if (this.dimensionIds && !this.dimensionIds.has(itemId)) continue;
+      const box = entry.box;
+      if (box.isEmpty()) continue;
+      const width = box.max.x - box.min.x;
+      const depth = box.max.y - box.min.y;
+      if (width < 0.02 || depth < 0.02) continue;
+
+      const size = Math.max(width, depth);
+      const gap = clamp(size * 0.08, 0.14, 0.8);
+      const z = box.max.z + clamp(size * 0.01, 0.025, 0.08);
+      const color = itemId === selectedId ? DIMENSION_SELECTED_COLOR : DIMENSION_COLOR;
+      const labelOffset = -gap * 0.76;
+      const showX = this.view !== 'left' && this.view !== 'right';
+      const showY = this.view !== 'front' && this.view !== 'back';
+
+      if (showX) {
+        const xDimension = createDimensionAnnotation({
+          start: new THREE.Vector3(box.min.x, box.min.y - gap, z),
+          end: new THREE.Vector3(box.max.x, box.min.y - gap, z),
+          label: `X ${width.toFixed(2)}`,
+          color,
+          labelOffset,
+          fontScale: this.dimensionFontScale,
+        });
+        if (xDimension) this.dimensionLayer.add(xDimension);
+      }
+
+      if (showY) {
+        const yDimension = createDimensionAnnotation({
+          start: new THREE.Vector3(box.max.x + gap, box.min.y, z),
+          end: new THREE.Vector3(box.max.x + gap, box.max.y, z),
+          label: `Y ${depth.toFixed(2)}`,
+          color,
+          labelOffset,
+          fontScale: this.dimensionFontScale,
+        });
+        if (yDimension) this.dimensionLayer.add(yDimension);
+      }
+    }
+  }
+
+
+  boundsFromBoxes(boxes) {
+    if (!boxes.length) return defaultBounds();
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    for (const box of boxes) {
+      const halfX = (box.extents?.x || box.length) / 2;
+      const halfY = (box.extents?.y || box.width) / 2;
+      minX = Math.min(minX, box.x - halfX);
+      maxX = Math.max(maxX, box.x + halfX);
+      minY = Math.min(minY, box.y - halfY);
+      maxY = Math.max(maxY, box.y + halfY);
+      minZ = Math.min(minZ, box.z);
+      maxZ = Math.max(maxZ, box.z + box.height);
+    }
+    return {
+      minX,
+      minY,
+      minZ,
+      maxX,
+      maxY,
+      maxZ,
+      width: maxX - minX,
+      depth: maxY - minY,
+      height: maxZ - minZ,
+      centerX: (minX + maxX) / 2,
+      centerY: (minY + maxY) / 2,
+      centerZ: (minZ + maxZ) / 2,
+    };
+  }
+
+
+  setData(boxes = [], options = {}) {
+    this.clearContent();
+    this.itemAnchors = options.itemAnchors || new Map();
+    this.bounds = options.bounds || this.boundsFromBoxes(boxes);
+    this.showDimensions = options.showDimensions ?? this.showDimensions;
+    this.dimensionFontScale = normalizeDimensionFontScale(
+      options.dimensionFontScale ?? this.dimensionFontScale,
+    );
+    this.dimensionIds = options.dimensionIds === undefined
+      ? null
+      : new Set(options.dimensionIds);
+
+    const groups = new Map();
+    const dimensionGroups = new Map();
+    for (const box of boxes) {
+      const itemId = box.itemId || box.id;
+      let group = groups.get(itemId);
+      if (!group) {
+        group = new THREE.Group();
+        group.userData.itemId = itemId;
+        groups.set(itemId, group);
+        this.content.add(group);
+      }
+
+      const { geometry, shapeType } = createBaseGeometry(box);
+      const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(box.color || '#B9B3A5'),
+        roughness: 0.63,
+        metalness: 0.015,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(box.x, box.y, box.z + box.height / 2);
+      mesh.rotation.z = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.itemId = itemId;
+      mesh.userData.baseId = box.id;
+      mesh.userData.shapeType = shapeType;
+      group.add(mesh);
+
+      const dimensionId = box.dimensionId || itemId;
+      let dimensionEntry = dimensionGroups.get(dimensionId);
+      if (!dimensionEntry) {
+        dimensionEntry = { box: new THREE.Box3(), itemId: dimensionId };
+        dimensionGroups.set(dimensionId, dimensionEntry);
+      }
+      mesh.updateMatrixWorld(true);
+      dimensionEntry.box.expandByObject(mesh);
+
+      const edgeGeometry = createBaseEdgeGeometry(shapeType, geometry, box);
+      if (!edgeGeometry) continue;
+      const edgeMaterial = new THREE.LineBasicMaterial({
+        color: 0x2b2c26,
+        transparent: true,
+        opacity: 0.13,
+      });
+      const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+      edges.position.copy(mesh.position);
+      edges.rotation.copy(mesh.rotation);
+      edges.userData.itemId = itemId;
+      group.add(edges);
+    }
+
+    this.groups = groups;
+    this.dimensionGroups = dimensionGroups;
+    this.setSelection(options.selectedId || null);
+    this.buildDimensions(dimensionGroups, this.selectedId);
+    if (options.fit) this.fit();
+  }
+
+
+  setSelection(itemId) {
+    this.selectionHelper.visible = false;
+    this.selectedId = itemId || null;
+    if (!itemId || !this.groups) return;
+    const group = this.groups.get(itemId);
+    if (!group) return;
+    this.selectionBox.setFromObject(group);
+    if (this.selectionBox.isEmpty()) return;
+    this.selectionBox.expandByScalar(0.018);
+    this.selectionHelper.visible = true;
+  }
+
+
+  fitBounds() {
+    const bounds = this.bounds || defaultBounds();
+    if (!this.hasVisibleDimensions()) return bounds;
+    const largest = Math.max(bounds.width, bounds.depth, bounds.height, 2);
+    const gap = clamp(largest * 0.08, 0.14, 0.8);
+    const labelWidth = clamp(largest * 0.42, 1.7, 4.8) * this.dimensionFontScale;
+    const pad = labelWidth / 2 + gap * 0.76 + largest * 0.03;
+    return {
+      ...bounds,
+      minX: bounds.minX - pad,
+      maxX: bounds.maxX + pad,
+      minY: bounds.minY - pad,
+      maxY: bounds.maxY + pad,
+      minZ: bounds.minZ - pad,
+      maxZ: bounds.maxZ + pad,
+      width: bounds.width + pad * 2,
+      depth: bounds.depth + pad * 2,
+      height: bounds.height + pad * 2,
+    };
+  }
+
+
+  hasVisibleDimensions() {
+    if (!this.showDimensions || !this.dimensionGroups?.size) return false;
+    for (const [itemId, entry] of this.dimensionGroups) {
+      if (this.dimensionIds && !this.dimensionIds.has(itemId)) continue;
+      if (!entry.box.isEmpty()) return true;
+    }
+    return false;
+  }
+
+
+  fit() {
+    const bounds = this.fitBounds();
+    if (this.view === 'perspective') {
+      const radius = Math.max(bounds.width, bounds.depth, bounds.height, 2.4) / 2;
+      const fov = (this.perspectiveCamera.fov * Math.PI) / 180;
+      const distance = (radius / Math.sin(fov / 2)) * 1.13;
+      const target = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ || 1);
+      const direction = new THREE.Vector3(1.08, -1.34, 0.86).normalize();
+      this.perspectiveCamera.position.copy(target).addScaledVector(direction, distance);
+      this.controls.target.copy(target);
+      this.controls.update();
+    } else {
+      this.applyOrthoCamera(bounds);
+    }
+  }
+
+
+  applyOrthoCamera(bounds = this.bounds || defaultBounds()) {
+    const width = Math.max(1, this.width || this.container.clientWidth || 1);
+    const height = Math.max(1, this.height || this.container.clientHeight || 1);
+    const aspect = width / height;
+    const center = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ || 0);
+    let horizontal;
+    let vertical;
+
+    if (this.view === 'top') {
+      horizontal = Math.max(bounds.width, 2);
+      vertical = Math.max(bounds.depth, 2);
+      this.orthoCamera.up.set(0, 1, 0);
+      this.orthoCamera.position.set(center.x, center.y, center.z + 40);
+    } else if (this.view === 'bottom') {
+      horizontal = Math.max(bounds.width, 2);
+      vertical = Math.max(bounds.depth, 2);
+      this.orthoCamera.up.set(0, -1, 0);
+      this.orthoCamera.position.set(center.x, center.y, center.z - 40);
+    } else if (this.view === 'front') {
+      horizontal = Math.max(bounds.width, 2);
+      vertical = Math.max(bounds.height, 2);
+      this.orthoCamera.up.set(0, 0, 1);
+      this.orthoCamera.position.set(center.x, center.y - 40, center.z);
+    } else if (this.view === 'back') {
+      horizontal = Math.max(bounds.width, 2);
+      vertical = Math.max(bounds.height, 2);
+      this.orthoCamera.up.set(0, 0, 1);
+      this.orthoCamera.position.set(center.x, center.y + 40, center.z);
+    } else if (this.view === 'left') {
+      horizontal = Math.max(bounds.depth, 2);
+      vertical = Math.max(bounds.height, 2);
+      this.orthoCamera.up.set(0, 0, 1);
+      this.orthoCamera.position.set(center.x - 40, center.y, center.z);
+    } else {
+      horizontal = Math.max(bounds.depth, 2);
+      vertical = Math.max(bounds.height, 2);
+      this.orthoCamera.up.set(0, 0, 1);
+      this.orthoCamera.position.set(center.x + 40, center.y, center.z);
+    }
+
+    const halfHeight = Math.max((vertical * 0.5) * 1.48, ((horizontal * 0.5) / aspect) * 1.48, 1.35);
+    const halfWidth = halfHeight * aspect;
+    this.orthoCamera.left = -halfWidth;
+    this.orthoCamera.right = halfWidth;
+    this.orthoCamera.top = halfHeight;
+    this.orthoCamera.bottom = -halfHeight;
+    this.orthoCamera.near = 0.1;
+    this.orthoCamera.far = 2000;
+    this.orthoCamera.zoom = 1;
+    this.orthoCamera.lookAt(center);
+    this.orthoCamera.updateProjectionMatrix();
+  }
+
+
+  setView(view, options = {}) {
+    const next = view === 'perspective' || ORTHOGRAPHIC_VIEWS.has(view) ? view : 'perspective';
+    this.view = next;
+    if (next === 'perspective') {
+      this.activeCamera = this.perspectiveCamera;
+      this.controls.enabled = this.orbitEnabled;
+    } else {
+      this.activeCamera = this.orthoCamera;
+      this.controls.enabled = false;
+    }
+    if (this.grid) this.grid.visible = next !== 'bottom';
+    if (this.shadowPlane) this.shadowPlane.visible = next !== 'bottom';
+    if (options.fit !== false) this.fit();
+    this.buildDimensions(this.dimensionGroups, this.selectedId);
+  }
+
+
+  setSnapStep(step) {
+    this.snapStep = Number(step) || 0.25;
+  }
+
+
+  setAutoStackZ(enabled) {
+    this.autoStackZ = Boolean(enabled);
+  }
+
+
+  setShowDimensions(enabled) {
+    this.showDimensions = Boolean(enabled);
+    if (this.dimensionGroups) this.buildDimensions(this.dimensionGroups, this.selectedId);
+  }
+
+
+  setDimensionFontScale(scale, options = {}) {
+    this.dimensionFontScale = normalizeDimensionFontScale(scale);
+    if (this.dimensionGroups) this.buildDimensions(this.dimensionGroups, this.selectedId);
+    if (options.fit) this.fit();
+  }
+
+
+  renderFrame() {
+    if (this.controls.enabled) this.controls.update();
+    this.renderer.render(this.scene, this.activeCamera);
+  }
+
+
+  setObliqueView(azimuthDegrees = 45, elevationDegrees = 45) {
+    this.view = 'perspective';
+    this.activeCamera = this.perspectiveCamera;
+    this.controls.enabled = this.orbitEnabled;
+    const bounds = this.bounds || defaultBounds();
+    const radius = Math.max(bounds.width, bounds.depth, bounds.height, 2.4) / 2;
+    const fov = (this.perspectiveCamera.fov * Math.PI) / 180;
+    const distance = (radius / Math.sin(fov / 2)) * 1.17;
+    const azimuth = (azimuthDegrees * Math.PI) / 180;
+    const elevation = (elevationDegrees * Math.PI) / 180;
+    const direction = new THREE.Vector3(
+      Math.sin(azimuth) * Math.cos(elevation),
+      -Math.cos(azimuth) * Math.cos(elevation),
+      Math.sin(elevation),
+    ).normalize();
+    const target = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ || 1);
+    this.perspectiveCamera.position.copy(target).addScaledVector(direction, distance);
+    this.controls.target.copy(target);
+    this.controls.update();
+    this.buildDimensions(this.dimensionGroups, this.selectedId);
+  }
+
+
+  capturePose() {
+    return {
+      view: this.view,
+      perspective: {
+        position: this.perspectiveCamera.position.clone(),
+        aspect: this.perspectiveCamera.aspect,
+      },
+      target: this.controls.target.clone(),
+      orthographic: {
+        position: this.orthoCamera.position.clone(),
+        quaternion: this.orthoCamera.quaternion.clone(),
+        up: this.orthoCamera.up.clone(),
+        left: this.orthoCamera.left,
+        right: this.orthoCamera.right,
+        top: this.orthoCamera.top,
+        bottom: this.orthoCamera.bottom,
+        near: this.orthoCamera.near,
+        far: this.orthoCamera.far,
+        zoom: this.orthoCamera.zoom,
+      },
+    };
+  }
+
+
+  restorePose(pose) {
+    this.setView(pose.view, { fit: false });
+    this.perspectiveCamera.position.copy(pose.perspective.position);
+    this.perspectiveCamera.aspect = pose.perspective.aspect;
+    this.perspectiveCamera.updateProjectionMatrix();
+    this.controls.target.copy(pose.target);
+    this.controls.update();
+
+    const ortho = pose.orthographic;
+    this.orthoCamera.position.copy(ortho.position);
+    this.orthoCamera.quaternion.copy(ortho.quaternion);
+    this.orthoCamera.up.copy(ortho.up);
+    this.orthoCamera.left = ortho.left;
+    this.orthoCamera.right = ortho.right;
+    this.orthoCamera.top = ortho.top;
+    this.orthoCamera.bottom = ortho.bottom;
+    this.orthoCamera.near = ortho.near;
+    this.orthoCamera.far = ortho.far;
+    this.orthoCamera.zoom = ortho.zoom;
+    this.orthoCamera.updateProjectionMatrix();
+  }
+
+
+  captureImage({ width = 1600, height = 900, shadows = true } = {}) {
+    const targetWidth = Math.max(1, Math.floor(width));
+    const targetHeight = Math.max(1, Math.floor(height));
+    const rendererSize = new THREE.Vector2();
+    this.renderer.getSize(rendererSize);
+    const oldPixelRatio = this.renderer.getPixelRatio();
+    const oldPerspectiveAspect = this.perspectiveCamera.aspect;
+    const oldOrtho = {
+      left: this.orthoCamera.left,
+      right: this.orthoCamera.right,
+      top: this.orthoCamera.top,
+      bottom: this.orthoCamera.bottom,
+    };
+    const selectionVisible = this.selectionHelper.visible;
+    const gridVisible = this.grid?.visible;
+    const shadowsEnabled = this.renderer.shadowMap.enabled;
+    const shadowPlaneVisible = this.shadowPlane?.visible;
+    const aspect = targetWidth / targetHeight;
+
+    try {
+      this.selectionHelper.visible = false;
+      if (this.grid) this.grid.visible = false;
+      if (!shadows) {
+        this.renderer.shadowMap.enabled = false;
+        if (this.shadowPlane) this.shadowPlane.visible = false;
+      }
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(targetWidth, targetHeight, false);
+      this.perspectiveCamera.aspect = aspect;
+      this.perspectiveCamera.updateProjectionMatrix();
+      if (this.activeCamera === this.orthoCamera) {
+        const halfHeight = (oldOrtho.top - oldOrtho.bottom) / 2;
+        const halfWidth = halfHeight * aspect;
+        this.orthoCamera.left = -halfWidth;
+        this.orthoCamera.right = halfWidth;
+        this.orthoCamera.updateProjectionMatrix();
+      }
+      this.renderer.render(this.scene, this.activeCamera);
+
+      const source = document.createElement('canvas');
+      source.width = targetWidth;
+      source.height = targetHeight;
+      const sourceContext = source.getContext('2d');
+      sourceContext.drawImage(this.canvas, 0, 0, targetWidth, targetHeight);
+      const opaqueBounds = findOpaqueBounds(sourceContext, targetWidth, targetHeight);
+      const padding = opaqueBounds
+        ? Math.max(20, Math.round(Math.max(opaqueBounds.width, opaqueBounds.height) * 0.035))
+        : 0;
+      const crop = opaqueBounds
+        ? {
+            x: Math.max(0, opaqueBounds.x - padding),
+            y: Math.max(0, opaqueBounds.y - padding),
+            width: Math.min(targetWidth, opaqueBounds.x + opaqueBounds.width + padding)
+              - Math.max(0, opaqueBounds.x - padding),
+            height: Math.min(targetHeight, opaqueBounds.y + opaqueBounds.height + padding)
+              - Math.max(0, opaqueBounds.y - padding),
+          }
+        : { x: 0, y: 0, width: targetWidth, height: targetHeight };
+
+      const output = document.createElement('canvas');
+      output.width = crop.width;
+      output.height = crop.height;
+      const context = output.getContext('2d');
+      context.fillStyle = '#EEE9DE';
+      context.fillRect(0, 0, output.width, output.height);
+      const glow = context.createRadialGradient(
+        output.width * 0.52,
+        output.height * 0.27,
+        0,
+        output.width * 0.52,
+        output.height * 0.27,
+        Math.max(output.width, output.height) * 0.72,
+      );
+      glow.addColorStop(0, 'rgba(255, 255, 255, 0.9)');
+      glow.addColorStop(0.46, 'rgba(246, 241, 231, 0.34)');
+      glow.addColorStop(1, 'rgba(232, 225, 211, 0.08)');
+      context.fillStyle = glow;
+      context.fillRect(0, 0, output.width, output.height);
+      context.drawImage(
+        source,
+        crop.x,
+        crop.y,
+        crop.width,
+        crop.height,
+        0,
+        0,
+        output.width,
+        output.height,
+      );
+      return {
+        dataUrl: output.toDataURL('image/jpeg', 0.94),
+        width: output.width,
+        height: output.height,
+      };
+    } finally {
+      this.selectionHelper.visible = selectionVisible;
+      if (this.grid) this.grid.visible = gridVisible;
+      this.renderer.shadowMap.enabled = shadowsEnabled;
+      if (this.shadowPlane) this.shadowPlane.visible = shadowPlaneVisible;
+      this.perspectiveCamera.aspect = oldPerspectiveAspect;
+      this.perspectiveCamera.updateProjectionMatrix();
+      this.orthoCamera.left = oldOrtho.left;
+      this.orthoCamera.right = oldOrtho.right;
+      this.orthoCamera.top = oldOrtho.top;
+      this.orthoCamera.bottom = oldOrtho.bottom;
+      this.orthoCamera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(oldPixelRatio);
+      this.renderer.setSize(rendererSize.x, rendererSize.y, false);
+    }
+  }
+
+
+  bindEvents() {
+    this.canvas.style.touchAction = 'none';
+    this.canvas.addEventListener('pointerdown', (event) => this.onPointerDown(event));
+    this.canvas.addEventListener('pointermove', (event) => this.onPointerMove(event));
+    this.canvas.addEventListener('pointerup', (event) => this.onPointerUp(event));
+    this.canvas.addEventListener('pointercancel', (event) => this.onPointerUp(event));
+    this.canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+    this.canvas.addEventListener('dblclick', () => this.fit());
+    this.canvas.addEventListener('wheel', (event) => this.onWheel(event), { passive: false });
+  }
+
+
+  setPointer(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    this.pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+
+  pickItem(event) {
+    this.setPointer(event);
+    this.raycaster.setFromCamera(this.pointer, this.activeCamera);
+    const hits = this.raycaster.intersectObjects(this.content.children, true);
+    for (const hit of hits) {
+      if (!hit.object.isMesh) continue;
+      let object = hit.object;
+      while (object && object !== this.content) {
+        if (object.userData?.itemId) return object.userData.itemId;
+        object = object.parent;
+      }
+    }
+    return null;
+  }
+
+
+  onPointerDown(event) {
+    if (event.button !== 0) return;
+    this.pointerDown = { x: event.clientX, y: event.clientY };
+    this.pendingPick = null;
+    if (!this.interactive) return;
+
+    if (this.view === 'perspective') {
+      this.pendingPick = this.pickItem(event);
+      return;
+    }
+
+    const itemId = this.pickItem(event);
+    if (!itemId) {
+      this.onSelect(null);
+      return;
+    }
+
+    const anchor = this.itemAnchors.get(itemId);
+    this.onSelect(itemId);
+    if (!anchor) return;
+
+    let normal;
+    if (this.view === 'top' || this.view === 'bottom') {
+      normal = new THREE.Vector3(0, 0, 1);
+    } else if (this.view === 'front' || this.view === 'back') {
+      normal = new THREE.Vector3(0, 1, 0);
+    } else {
+      normal = new THREE.Vector3(1, 0, 0);
+    }
+    const anchorPoint = new THREE.Vector3(anchor.x, anchor.y, anchor.z);
+    this.dragPlane.setFromNormalAndCoplanarPoint(normal, anchorPoint);
+    this.setPointer(event);
+    this.raycaster.setFromCamera(this.pointer, this.activeCamera);
+    const startPoint = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(this.dragPlane, startPoint)) return;
+
+    this.drag = {
+      itemId,
+      pointerId: event.pointerId,
+      downX: event.clientX,
+      downY: event.clientY,
+      anchor: { x: Number(anchor.x) || 0, y: Number(anchor.y) || 0, z: Number(anchor.z) || 0 },
+      startPoint,
+      view: this.view,
+      moved: false,
+    };
+    this.canvas.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  }
+
+
+  onPointerMove(event) {
+    if (!this.drag) return;
+    if (!this.drag.moved) {
+      const distance = Math.hypot(
+        event.clientX - this.drag.downX,
+        event.clientY - this.drag.downY,
+      );
+      if (distance < DRAG_START_DISTANCE) return;
+      this.drag.moved = true;
+    }
+    this.setPointer(event);
+    this.raycaster.setFromCamera(this.pointer, this.activeCamera);
+    const point = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(this.dragPlane, point)) return;
+
+    const dx = point.x - this.drag.startPoint.x;
+    const dy = point.y - this.drag.startPoint.y;
+    const dz = point.z - this.drag.startPoint.z;
+    const snap = !event.shiftKey && this.snapStep > 0;
+    const changes = {};
+    if (this.drag.view === 'top' || this.drag.view === 'bottom') {
+      changes.x = snapValue(this.drag.anchor.x + dx, this.snapStep, snap);
+      changes.y = snapValue(this.drag.anchor.y + dy, this.snapStep, snap);
+    } else if (this.drag.view === 'front' || this.drag.view === 'back') {
+      changes.x = snapValue(this.drag.anchor.x + dx, this.snapStep, snap);
+      if (!this.autoStackZ) changes.z = snapValue(this.drag.anchor.z + dz, this.snapStep, snap);
+    } else if (this.drag.view === 'left' || this.drag.view === 'right') {
+      changes.y = snapValue(this.drag.anchor.y + dy, this.snapStep, snap);
+      if (!this.autoStackZ) changes.z = snapValue(this.drag.anchor.z + dz, this.snapStep, snap);
+    }
+
+    this.onDrag(this.drag.itemId, changes, {
+      view: this.drag.view,
+      shiftKey: event.shiftKey,
+      event,
+    });
+    event.preventDefault();
+  }
+
+
+  onPointerUp(event) {
+    const drag = this.drag;
+    if (drag) {
+      this.drag = null;
+      this.canvas.releasePointerCapture?.(drag.pointerId);
+      if (drag.moved) this.onDragEnd(drag.itemId, { moved: true });
+    } else if (this.interactive && this.view === 'perspective' && this.pointerDown) {
+      const distance = Math.hypot(event.clientX - this.pointerDown.x, event.clientY - this.pointerDown.y);
+      if (distance < 5) this.onSelect(this.pendingPick || null);
+    }
+    this.pointerDown = null;
+    this.pendingPick = null;
+  }
+
+
+  onWheel(event) {
+    if (this.view === 'perspective') return;
+    event.preventDefault();
+    const factor = Math.exp(-event.deltaY * 0.0014);
+    this.orthoCamera.zoom = clamp(this.orthoCamera.zoom * factor, 0.2, 8);
+    this.orthoCamera.updateProjectionMatrix();
+  }
+
+
+  worldToClient(x, y, z) {
+    const point = new THREE.Vector3(x, y, z).project(this.activeCamera);
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: rect.left + ((point.x + 1) / 2) * rect.width,
+      y: rect.top + ((1 - point.y) / 2) * rect.height,
+    };
+  }
+}

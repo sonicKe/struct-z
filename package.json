@@ -1,0 +1,8 @@
+{
+  "name": "struct-z",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/geometry.test.js tests/importers.test.js"
+  }
+}

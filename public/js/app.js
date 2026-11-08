@@ -31,6 +31,12 @@ import {
   newId,
   normalizeSortOrders,
 } from './geometry.js';
+import {
+  COLOR_NAME_OPTIONS,
+  COMMON_COLORS,
+  colorLabel,
+  normalizeColor,
+} from './colors.js';
 import { parseBaseFile, parseCompositeFile, readFileAsText } from './importers.js';
 import { ThreeStage } from './three-stage.js';
 
@@ -70,6 +76,7 @@ const dom = {
   autoStackToggle: $('auto-stack-toggle'),
   stackDimensionsToggle: $('stack-dimensions-toggle'),
   dimensionFontScaleSelect: $('dimension-font-select'),
+  uiFontScaleSelect: $('ui-font-scale-select'),
   stackGap: $('stack-gap'),
   stackBaseZ: $('stack-base-z'),
   snapSelect: $('snap-select'),
@@ -102,6 +109,7 @@ const app = {
     coordOrigin: 'center',
     showDimensions: false,
     dimensionFontScale: 1,
+    uiFontScale: 1.25,
   },
   stages: {},
   empty: {},
@@ -297,6 +305,8 @@ function syncDimensionToggles() {
 
 
 const DIMENSION_FONT_SCALES = [0.75, 1, 1.25, 1.5, 2];
+const UI_FONT_SCALES = [1, 1.15, 1.25, 1.4, 1.55, 1.7];
+const DEFAULT_UI_FONT_SCALE = 1.25;
 
 
 function normalizeDimensionFontScale(value) {
@@ -344,6 +354,40 @@ function bindDimensionControls() {
   }
   dom.dimensionFontScaleSelect?.addEventListener('change', () => {
     setDimensionFontScale(dom.dimensionFontScaleSelect.value);
+  });
+}
+
+
+function normalizeUIFontScale(value) {
+  const scale = Number(value);
+  return UI_FONT_SCALES.includes(scale) ? scale : DEFAULT_UI_FONT_SCALE;
+}
+
+
+function syncUIFontScaleControl() {
+  if (dom.uiFontScaleSelect) {
+    dom.uiFontScaleSelect.value = String(app.ui.uiFontScale);
+  }
+}
+
+
+function applyUIFontScale(value, { persist = false, announce = false } = {}) {
+  app.ui.uiFontScale = normalizeUIFontScale(value);
+  document.documentElement.style.setProperty('--ui-font-scale', String(app.ui.uiFontScale));
+  if (persist) {
+    localStorage.setItem('structz-ui-font-scale', String(app.ui.uiFontScale));
+  }
+  syncUIFontScaleControl();
+  window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+  if (announce) {
+    setStatus(`界面字号已设为 ${Math.round(app.ui.uiFontScale * 100)}%`);
+  }
+}
+
+
+function bindUIFontControls() {
+  dom.uiFontScaleSelect?.addEventListener('change', () => {
+    applyUIFontScale(dom.uiFontScaleSelect.value, { persist: true, announce: true });
   });
 }
 
@@ -779,7 +823,7 @@ function renderBaseForm() {
           <span>颜色</span>
           <div class="color-input-wrap">
             <input type="color" data-base-color-picker value="${escapeHtml(base.color)}" aria-label="选择颜色" />
-            <input class="hex-input" data-base-field="color" value="${escapeHtml(base.color)}" maxlength="7" aria-label="颜色十六进制值" />
+            <input class="hex-input" data-base-field="color" value="${escapeHtml(base.color)}" maxlength="24" list="base-color-name-options" placeholder="orange / #FFA500" aria-label="HTML 颜色名或十六进制值" />
           </div>
         </label>
       </div>
@@ -809,9 +853,13 @@ function renderBaseForm() {
       </div>
       <div class="color-row">
         <div class="swatches">
-          ${PALETTE.map((color) => `<button class="swatch ${color === base.color.toUpperCase() ? 'is-active' : ''}" style="--swatch:${color}" type="button" data-base-color="${color}" title="${color}"></button>`).join('')}
+          ${COMMON_COLORS.map((color) => `<button class="swatch ${color === normalizeColor(base.color) ? 'is-active' : ''}" style="--swatch:${color}" type="button" data-base-color="${color}" title="${escapeHtml(colorLabel(color))}"></button>`).join('')}
         </div>
       </div>
+      <datalist id="base-color-name-options">
+        ${COLOR_NAME_OPTIONS.map((name) => `<option value="${name}"></option>`).join('')}
+      </datalist>
+      <p class="color-hint">可输入 HTML 颜色名（如 orange、lightblue）或 #FFA500</p>
     </div>
   `;
   dom.baseDims.textContent = `${formatNumber(base.length)} × ${formatNumber(base.width)} × ${formatNumber(base.height)}`;
@@ -1334,12 +1382,12 @@ async function deleteBase(baseId) {
 }
 
 
-function setBaseColor(base, color) {
-  const normalized = String(color || '').toUpperCase();
-  if (!/^#[0-9A-F]{6}$/.test(normalized)) return false;
+function setBaseColor(base, color, { syncText = true } = {}) {
+  const normalized = normalizeColor(color);
+  if (!normalized) return false;
   base.color = normalized;
   for (const input of dom.baseInspector.querySelectorAll('[data-base-field="color"], [data-base-color-picker]')) {
-    input.value = normalized;
+    if (syncText || input.matches('[data-base-color-picker]')) input.value = normalized;
   }
   for (const swatch of dom.baseInspector.querySelectorAll('[data-base-color]')) {
     swatch.classList.toggle('is-active', swatch.dataset.baseColor === normalized);
@@ -1392,12 +1440,9 @@ function bindBaseEvents() {
     }
 
     if (field === 'color') {
-      if (/^#[0-9a-fA-F]{6}$/.test(event.target.value)) {
-        event.target.classList.remove('is-invalid');
-        setBaseColor(base, event.target.value);
-      } else {
-        event.target.classList.add('is-invalid');
-      }
+      const normalized = normalizeColor(event.target.value);
+      event.target.classList.toggle('is-invalid', !normalized);
+      if (normalized) setBaseColor(base, normalized, { syncText: false });
       return;
     }
 
@@ -1441,9 +1486,14 @@ function bindBaseEvents() {
       event.target.value = base.name;
       event.target.classList.remove('is-invalid');
     }
-    if (field === 'color' && !/^#[0-9a-fA-F]{6}$/.test(event.target.value)) {
-      event.target.value = base.color;
-      event.target.classList.remove('is-invalid');
+    if (field === 'color') {
+      const normalized = normalizeColor(event.target.value);
+      if (normalized) {
+        setBaseColor(base, normalized);
+      } else {
+        event.target.value = base.color;
+        event.target.classList.remove('is-invalid');
+      }
     }
     if (['length', 'width', 'height'].includes(field) && !(Number(event.target.value) > 0)) {
       event.target.value = base[field];
@@ -2298,6 +2348,7 @@ function bindEvents() {
   bindCompositeEvents();
   bindStackEvents();
   bindDimensionControls();
+  bindUIFontControls();
   bindHeaderEvents();
   bindKeyboard();
   window.addEventListener('visibilitychange', () => {
@@ -2326,6 +2377,9 @@ async function init() {
   app.ui.showDimensions = localStorage.getItem('structz-dimensions') === '1';
   app.ui.dimensionFontScale = normalizeDimensionFontScale(
     localStorage.getItem('structz-dimension-font-scale') ?? 1,
+  );
+  applyUIFontScale(
+    localStorage.getItem('structz-ui-font-scale') ?? DEFAULT_UI_FONT_SCALE,
   );
   setupStages();
   setupSplitters();

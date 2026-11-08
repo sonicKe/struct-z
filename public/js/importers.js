@@ -1,4 +1,5 @@
 import { BASE_SHAPE_TYPES, newId, PALETTE } from './geometry.js';
+import { normalizeColor } from './colors.js';
 
 
 function parseNumber(value, label) {
@@ -7,19 +8,6 @@ function parseNumber(value, label) {
     throw new Error(`${label}必须是大于 0 的数字`);
   }
   return number;
-}
-
-
-function normalizeColor(value, fallback = PALETTE[0]) {
-  if (!value) return fallback;
-  let color = String(value).trim();
-  if (/^#[0-9a-f]{3}$/i.test(color)) {
-    color = `#${color[1]}${color[1]}${color[2]}${color[2]}${color[3]}${color[3]}`;
-  }
-  if (!/^#[0-9a-f]{6}$/i.test(color)) {
-    return fallback;
-  }
-  return color.toUpperCase();
 }
 
 

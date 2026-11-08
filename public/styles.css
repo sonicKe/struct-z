@@ -1,4 +1,5 @@
 :root {
+  --ui-font-scale: 1.25;
   --bg: #ece8de;
   --bg-deep: #e3ddd0;
   --panel: #f8f5ed;
@@ -29,7 +30,7 @@
   --col-left: 334px;
   --col-mid: 430px;
   --header-h: 68px;
-  --status-h: 31px;
+  --status-h: 34px;
 }
 
 * {
@@ -51,7 +52,7 @@ body {
     radial-gradient(circle at 88% 96%, rgba(186, 174, 151, 0.24), transparent 44%),
     var(--bg);
   font-family: var(--body);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale));
   -webkit-font-smoothing: antialiased;
 }
 
@@ -171,7 +172,7 @@ select {
 
 .brand-copy strong {
   font-family: var(--display);
-  font-size: 20px;
+  font-size: calc(20px * var(--ui-font-scale));
   font-weight: 700;
   letter-spacing: 0.05em;
 }
@@ -180,7 +181,7 @@ select {
   margin-top: 3px;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   letter-spacing: 0.24em;
 }
 
@@ -200,7 +201,7 @@ select {
   padding: 0 24px 0 8px;
   border-color: transparent;
   background-color: rgba(255, 255, 255, 0.24);
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .project-mini-btn {
@@ -210,7 +211,7 @@ select {
   border-radius: 6px;
   color: var(--muted);
   background: rgba(255, 255, 255, 0.32);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   font-weight: 700;
   white-space: nowrap;
 }
@@ -224,7 +225,7 @@ select {
 .eyebrow {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   font-weight: 700;
   letter-spacing: 0.12em;
 }
@@ -237,7 +238,7 @@ select {
   outline: none;
   background: transparent;
   font-family: var(--display);
-  font-size: 15px;
+  font-size: calc(15px * var(--ui-font-scale));
   font-weight: 500;
   letter-spacing: 0.01em;
   text-overflow: ellipsis;
@@ -261,7 +262,7 @@ select {
   gap: 6px;
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
@@ -316,7 +317,7 @@ select {
   padding: 0 12px;
   border: 1px solid transparent;
   border-radius: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 650;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -393,7 +394,7 @@ select {
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.4);
   font-family: var(--mono);
-  font-size: 19px;
+  font-size: calc(19px * var(--ui-font-scale));
   font-weight: 400;
 }
 
@@ -452,7 +453,7 @@ select {
   border-radius: 50%;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   letter-spacing: -0.04em;
 }
 
@@ -464,7 +465,7 @@ select {
 .panel-title h2 {
   margin: 0;
   font-family: var(--display);
-  font-size: 17px;
+  font-size: calc(17px * var(--ui-font-scale));
   font-weight: 650;
   letter-spacing: 0.04em;
 }
@@ -472,7 +473,7 @@ select {
 .panel-title p {
   margin: 5px 0 0;
   color: var(--muted);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   letter-spacing: 0.08em;
 }
 
@@ -494,7 +495,7 @@ select {
   width: 88px;
   height: 32px;
   padding: 0 22px 0 8px;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .panel-body {
@@ -518,7 +519,7 @@ select {
   flex: 0 0 auto;
   min-height: 17px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   font-weight: 750;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -535,7 +536,7 @@ select {
   border: 0;
   color: var(--green);
   background: transparent;
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   font-weight: 750;
   letter-spacing: 0.08em;
 }
@@ -555,7 +556,7 @@ select {
   color: var(--muted);
   background: rgba(255, 255, 255, 0.36);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -612,7 +613,7 @@ select {
 
 .object-copy strong {
   overflow: hidden;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -621,7 +622,7 @@ select {
 .object-copy span {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   letter-spacing: 0.02em;
 }
 
@@ -641,7 +642,7 @@ select {
   height: 22px;
   border-radius: 5px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale));
   transition: 0.15s ease;
 }
 
@@ -666,12 +667,12 @@ select {
 .empty-card strong {
   display: block;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 650;
 }
 
 .empty-card span {
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .inspector {
@@ -713,7 +714,7 @@ select {
 .coord-field > span,
 .mini-field > span {
   color: var(--muted);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -730,7 +731,7 @@ select {
   border-radius: 7px;
   outline: none;
   background: rgba(255, 255, 255, 0.62);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale));
   transition: 0.15s ease;
 }
 
@@ -832,7 +833,9 @@ select {
 }
 
 .hex-input {
-  width: 68px;
+  width: 84px;
+  min-width: 0;
+  flex: 1 1 auto;
   height: 25px;
   padding: 0 5px;
   border: 1px solid var(--line);
@@ -840,8 +843,15 @@ select {
   outline: none;
   background: rgba(255, 255, 255, 0.5);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   text-transform: uppercase;
+}
+
+.color-hint {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: calc(8px * var(--ui-font-scale));
+  line-height: 1.45;
 }
 
 .preview-card {
@@ -865,7 +875,7 @@ select {
   padding: 0 10px;
   border-bottom: 1px solid rgba(197, 188, 171, 0.62);
   color: var(--muted);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -892,7 +902,7 @@ select {
   white-space: nowrap;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   font-weight: 700;
   letter-spacing: 0.04em;
   cursor: pointer;
@@ -968,7 +978,7 @@ select {
   gap: 10px;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .axis-legend span {
@@ -1044,7 +1054,7 @@ select {
   border-top: 1px solid rgba(179, 170, 152, 0.45);
   color: var(--muted);
   background: rgba(244, 240, 231, 0.58);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .status-left,
@@ -1076,6 +1086,31 @@ select {
   white-space: nowrap;
 }
 
+.status-font-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.status-font-control select {
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  outline: none;
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.52);
+  font-family: var(--mono);
+  font-size: calc(8px * var(--ui-font-scale));
+  cursor: pointer;
+}
+
+.status-font-control select:hover,
+.status-font-control select:focus {
+  border-color: var(--line-strong);
+}
+
 kbd {
   display: inline-grid;
   place-items: center;
@@ -1087,7 +1122,7 @@ kbd {
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.4);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
 }
 
 .composite-body {
@@ -1115,7 +1150,7 @@ kbd {
   border-radius: 7px;
   color: var(--muted);
   background: rgba(255, 255, 255, 0.26);
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
   white-space: nowrap;
   transition: 0.15s ease;
 }
@@ -1135,7 +1170,7 @@ kbd {
   color: inherit;
   opacity: 0.55;
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .composite-name-field {
@@ -1148,14 +1183,14 @@ kbd {
 
 .composite-name-field > span {
   color: var(--muted);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   font-weight: 650;
   letter-spacing: 0.06em;
 }
 
 .composite-name-field .input {
   height: 30px;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
   font-weight: 650;
 }
 
@@ -1182,7 +1217,7 @@ kbd {
   flex: 0 0 auto;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .stage-wrap {
@@ -1212,7 +1247,7 @@ kbd {
   color: var(--muted);
   background: rgba(251, 248, 241, 0.72);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   letter-spacing: 0.08em;
   backdrop-filter: blur(8px);
   pointer-events: none;
@@ -1291,7 +1326,7 @@ kbd {
   border-radius: 4px;
   outline: none;
   background: transparent;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
   font-weight: 650;
 }
 
@@ -1304,7 +1339,7 @@ kbd {
 .instance-base {
   max-width: 96px;
   color: var(--muted);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1317,7 +1352,7 @@ kbd {
   height: 20px;
   border-radius: 4px;
   color: var(--muted-2);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale));
 }
 
 .instance-remove:hover {
@@ -1352,7 +1387,7 @@ kbd {
 
 .coord-field > span {
   flex: 0 0 auto;
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   color: var(--muted-2);
   letter-spacing: 0.04em;
 }
@@ -1364,7 +1399,7 @@ kbd {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .coord-field input:focus {
@@ -1394,7 +1429,7 @@ kbd {
   padding: 0 9px;
   border-radius: 5px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   font-weight: 650;
   transition: 0.15s ease;
 }
@@ -1419,7 +1454,8 @@ kbd {
 .stack-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   flex: 0 0 auto;
   min-height: 46px;
   padding: 7px 13px;
@@ -1433,7 +1469,7 @@ kbd {
   gap: 7px;
   flex: 0 0 auto;
   color: var(--ink-soft);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   font-weight: 650;
   cursor: pointer;
   user-select: none;
@@ -1501,7 +1537,7 @@ kbd {
   border-radius: 5px;
   outline: none;
   background: rgba(255, 255, 255, 0.48);
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .mini-field select {
@@ -1548,13 +1584,13 @@ kbd {
   background: rgba(250, 247, 240, 0.78);
   box-shadow: 0 4px 16px rgba(61, 53, 39, 0.06);
   backdrop-filter: blur(10px);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .stack-stats b {
   color: var(--ink);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
   font-weight: 500;
 }
 
@@ -1605,7 +1641,7 @@ kbd {
   color: var(--muted);
   background: rgba(250, 247, 240, 0.78);
   backdrop-filter: blur(8px);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   white-space: nowrap;
   pointer-events: none;
   transition: 0.2s ease;
@@ -1642,7 +1678,7 @@ kbd {
 
 .stack-add-row .select {
   height: 30px;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .stack-bulk-row {
@@ -1657,7 +1693,7 @@ kbd {
 .stack-bulk-save {
   height: 24px;
   padding: 0 8px;
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .stack-bulk-select {
@@ -1667,14 +1703,14 @@ kbd {
 .stack-selection-count {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   text-align: center;
 }
 
 .btn-add-stack {
   height: 30px;
   padding: 0 11px;
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .stack-list {
@@ -1750,7 +1786,7 @@ kbd {
 .stack-order {
   color: var(--muted-2);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .stack-swatch {
@@ -1768,7 +1804,7 @@ kbd {
 
 .stack-row-copy strong {
   overflow: hidden;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1777,7 +1813,7 @@ kbd {
 .stack-row-copy span {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
 }
 
 .z-badge {
@@ -1791,7 +1827,7 @@ kbd {
   color: var(--muted);
   background: rgba(255, 255, 255, 0.36);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
@@ -1820,7 +1856,7 @@ kbd {
   height: 18px;
   border-radius: 4px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .row-action:hover {
@@ -1835,7 +1871,7 @@ kbd {
 
 .row-action.is-dimension {
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   font-weight: 700;
 }
 
@@ -1866,7 +1902,7 @@ kbd {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   font-weight: 650;
 }
 
@@ -1879,7 +1915,7 @@ kbd {
 .stack-detail-meta {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
@@ -1904,7 +1940,7 @@ kbd {
 
 .stack-detail-name > span {
   color: var(--muted-2);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   letter-spacing: 0.04em;
 }
 
@@ -1915,7 +1951,7 @@ kbd {
   border: 0;
   background: transparent;
   font-family: inherit;
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .stack-detail-name input:focus {
@@ -1960,7 +1996,7 @@ kbd {
 .stack-rotation-field > span,
 .stack-check {
   color: var(--muted);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
@@ -1971,7 +2007,7 @@ kbd {
   border: 0;
   background: transparent;
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .stack-check {
@@ -1995,7 +2031,7 @@ kbd {
 .detail-hint {
   margin-top: 5px;
   color: var(--muted);
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-font-scale));
   line-height: 1.4;
 }
 
@@ -2028,7 +2064,7 @@ kbd {
   color: #fbf7ee;
   background: rgba(32, 35, 30, 0.94);
   box-shadow: 0 10px 28px rgba(24, 24, 20, 0.24);
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
   opacity: 0;
   transform: translateY(5px);
   animation: toast-in 0.2s ease forwards;
@@ -2081,7 +2117,7 @@ kbd {
 .modal-kicker {
   color: var(--accent);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
@@ -2089,14 +2125,14 @@ kbd {
 .modal-card h3 {
   margin: 8px 0 7px;
   font-family: var(--display);
-  font-size: 20px;
+  font-size: calc(20px * var(--ui-font-scale));
   letter-spacing: 0.02em;
 }
 
 .modal-card p {
   margin: 0 0 18px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.7;
 }
 
@@ -2141,7 +2177,7 @@ kbd {
 
 .shared-item-copy strong {
   overflow: hidden;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2149,7 +2185,7 @@ kbd {
 .shared-item-copy span {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
 }
 
 .shared-empty {
@@ -2158,7 +2194,7 @@ kbd {
   border-radius: 9px;
   color: var(--muted);
   text-align: center;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .loading-screen {
@@ -2184,7 +2220,7 @@ kbd {
   gap: 13px;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-font-scale));
   letter-spacing: 0.18em;
 }
 
@@ -2245,12 +2281,12 @@ kbd {
   margin-bottom: 5px;
   color: var(--ink-soft);
   font-family: var(--display);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale));
   letter-spacing: 0.03em;
 }
 
 .stage-empty span {
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-font-scale));
   line-height: 1.7;
 }
 

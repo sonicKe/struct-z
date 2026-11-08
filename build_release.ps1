@@ -2,13 +2,13 @@ $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
 $version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "VERSION") -Raw).Trim()
-$releaseBase = "StructZ-V1.0"
+$releaseBase = "StructZ-V$version"
 $distDir = Join-Path $PSScriptRoot "dist"
 $releasesDir = Join-Path $PSScriptRoot "releases"
 $exePath = Join-Path $distDir "StructZ.exe"
 $winZip = Join-Path $releasesDir "$releaseBase-win64.zip"
 $sourceZip = Join-Path $releasesDir "$releaseBase-source.zip"
-$checksumsPath = Join-Path $releasesDir "SHA256SUMS-V1.0.txt"
+$checksumsPath = Join-Path $releasesDir "SHA256SUMS-V$version.txt"
 
 Write-Host "Building STRUCT.Z $version..." -ForegroundColor Cyan
 python -m PyInstaller --noconfirm --clean StructZ.spec
@@ -21,16 +21,16 @@ $stage = Join-Path $env:TEMP ("structz-release-" + [guid]::NewGuid().ToString("N
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 try {
-    $winStage = Join-Path $stage "StructZ-V1.0-win64"
+    $winStage = Join-Path $stage "$releaseBase-win64"
     New-Item -ItemType Directory -Path $winStage | Out-Null
     Copy-Item -LiteralPath $exePath -Destination $winStage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "VERSION") -Destination $winStage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "README-Windows.txt") -Destination $winStage
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "RELEASE_NOTES_V1.0.md") -Destination $winStage
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "RELEASE_NOTES_V$version.md") -Destination $winStage
     Remove-Item -LiteralPath $winZip -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $winStage "*") -DestinationPath $winZip -CompressionLevel Optimal
 
-    $sourceStage = Join-Path $stage "StructZ-V1.0-source"
+    $sourceStage = Join-Path $stage "$releaseBase-source"
     New-Item -ItemType Directory -Path $sourceStage | Out-Null
     $sourceDirectories = @("public", "server", "tests", "vendor")
     $sourceFiles = @(

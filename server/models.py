@@ -4,10 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .colors import normalize_color as normalize_color_value
 from .config import PROJECT_ID, SCENE_ID
-
-
-HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
 
 
 class ProjectMeta(BaseModel):
@@ -57,7 +55,7 @@ class BaseStructure(BaseModel):
     length: float = Field(gt=0, le=1000)
     width: float = Field(gt=0, le=1000)
     height: float = Field(gt=0, le=1000)
-    color: str = Field(pattern=HEX_COLOR)
+    color: str = Field(max_length=50)
     shapeType: Literal["box", "sphere", "cylinder"] = "box"
     notes: str = Field(default="", max_length=500)
     sortOrder: int = Field(default=0, ge=0)
@@ -73,7 +71,10 @@ class BaseStructure(BaseModel):
     @field_validator("color")
     @classmethod
     def normalize_color(cls, value: str) -> str:
-        return value.upper()
+        try:
+            return normalize_color_value(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class SharedComponentInput(BaseModel):
@@ -83,7 +84,7 @@ class SharedComponentInput(BaseModel):
     length: float = Field(gt=0, le=1000)
     width: float = Field(gt=0, le=1000)
     height: float = Field(gt=0, le=1000)
-    color: str = Field(pattern=HEX_COLOR)
+    color: str = Field(max_length=50)
     shapeType: Literal["box", "sphere", "cylinder"] = "box"
     notes: str = Field(default="", max_length=500)
 
@@ -98,7 +99,10 @@ class SharedComponentInput(BaseModel):
     @field_validator("color")
     @classmethod
     def normalize_color(cls, value: str) -> str:
-        return value.upper()
+        try:
+            return normalize_color_value(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class SharedComponent(SharedComponentInput):

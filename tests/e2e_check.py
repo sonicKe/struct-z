@@ -1003,6 +1003,28 @@ def main() -> None:
             ), "view export changed the user's current camera"
 
             persisted_before = item_metric(page, target_id)
+            page.locator(".object-card").first.click()
+            color_base_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.ui.baseId"
+            )
+            color_input = page.locator('[data-base-field="color"]')
+            color_input.fill("orange")
+            color_input.press("Tab")
+            page.wait_for_timeout(450)
+            assert page.evaluate(
+                "(id) => window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.id === id).color",
+                color_base_id,
+            ) == "#FFA500"
+            color_input.fill("lightblue")
+            color_input.press("Tab")
+            page.wait_for_timeout(450)
+            assert page.evaluate(
+                "(id) => window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.id === id).color",
+                color_base_id,
+            ) == "#ADD8E6"
+            page.locator("#ui-font-scale-select").select_option("1.4")
+            page.wait_for_timeout(300)
+            assert page.evaluate("localStorage.getItem('structz-ui-font-scale')") == "1.4"
             page.reload(wait_until="networkidle")
             page.wait_for_selector(".stack-row", timeout=15000)
             page.wait_for_timeout(700)
@@ -1043,6 +1065,21 @@ def main() -> None:
             assert persisted_dimensions["stageFontScale"] == 1.5, persisted_dimensions
             assert persisted_dimensions["fontSelect"] == "1.5", persisted_dimensions
             assert persisted_dimensions["itemShowDimensions"] is False, persisted_dimensions
+            persisted_interface = page.evaluate(
+                """
+                (id) => ({
+                  uiScale: window.__STRUCTZ__.app.ui.uiFontScale,
+                  uiSelect: document.getElementById('ui-font-scale-select').value,
+                  bodyFont: getComputedStyle(document.body).fontSize,
+                  color: window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.id === id).color,
+                })
+                """,
+                color_base_id,
+            )
+            assert persisted_interface["uiScale"] == 1.4, persisted_interface
+            assert persisted_interface["uiSelect"] == "1.4", persisted_interface
+            assert persisted_interface["bodyFont"] == "18.2px", persisted_interface
+            assert persisted_interface["color"] == "#ADD8E6", persisted_interface
 
             original_project_id = page.evaluate(
                 "() => window.__STRUCTZ__.app.snapshot.project.id"
@@ -1189,7 +1226,7 @@ def main() -> None:
             "rename/hide/rotate/mirror, per-instance XY dimension toggles, adjustable "
             "dimension font, drag/Z edits, "
             "top-view shadow-free six-view PPTX export, front/back/left/right/bottom "
-            "dimension axes and drag planes, "
+            "dimension axes and drag planes, named colors, adjustable UI font, "
             "shape creation entries, multi-project switching/save-as, shared components, "
             "persistence"
         )

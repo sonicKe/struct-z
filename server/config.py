@@ -3,7 +3,7 @@ import os
 import sys
 
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 RESOURCE_ROOT = (

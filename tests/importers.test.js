@@ -35,6 +35,14 @@ test('base JSON import supports a project snapshot and de-duplicates names', () 
 });
 
 
+test('base CSV import accepts HTML color names', () => {
+  const csv = 'name,length,width,height,color\nOrangeBox,1,1,2,orange\nBlueBox,1,1,2,lightblue\n';
+  const bases = parseBaseFile(csv, 'named-colors.csv', { baseStructures: [] });
+
+  assert.deepEqual(bases.map((base) => base.color), ['#FFA500', '#ADD8E6']);
+});
+
+
 test('composite JSON resolves base names and numeric instance coordinates', () => {
   const snapshot = {
     baseStructures: [

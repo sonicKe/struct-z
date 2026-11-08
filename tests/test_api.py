@@ -149,6 +149,35 @@ def test_shared_components_are_global_and_update_by_name(client: TestClient) -> 
     assert components[0]["shapeType"] == "cylinder"
 
 
+def test_html_color_names_are_normalized_for_components_and_projects(
+    client: TestClient,
+) -> None:
+    component = {
+        "name": "Named color component",
+        "length": 1,
+        "width": 1,
+        "height": 2,
+        "color": "LightBlue",
+        "shapeType": "box",
+        "notes": "",
+    }
+    created = client.post("/api/shared-components", json=component)
+    assert created.status_code == 200, created.text
+    assert created.json()["color"] == "#ADD8E6"
+
+    component["color"] = "not-a-color"
+    rejected = client.post("/api/shared-components", json=component)
+    assert rejected.status_code == 422
+
+    sample = load_sample(client)
+    sample["baseStructures"][0]["color"] = "orange"
+    sample["baseStructures"][1]["color"] = "#abc"
+    saved = client.put("/api/project", json=sample)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["baseStructures"][0]["color"] == "#FFA500"
+    assert saved.json()["baseStructures"][1]["color"] == "#AABBCC"
+
+
 def test_project_round_trip_persists_coordinates(client: TestClient) -> None:
     sample = load_sample(client)
     sample["project"]["name"] = "API round trip"

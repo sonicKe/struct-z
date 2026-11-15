@@ -3,7 +3,7 @@ import os
 import sys
 
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "2.0.0"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 RESOURCE_ROOT = (
@@ -34,6 +34,7 @@ def _default_data_dir() -> Path:
 DATA_DIR = _default_data_dir()
 DEFAULT_DB_PATH = DATA_DIR / "stackform.db"
 DB_PATH = _environment_path("STACKFORM_DB") or DEFAULT_DB_PATH
+USERS_DIR = _environment_path("STACKFORM_USERS_DIR") or DATA_DIR / "users"
 
 PROJECT_ID = "main"
 SCENE_ID = "main-scene"

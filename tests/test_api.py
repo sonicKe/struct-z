@@ -17,15 +17,20 @@ import server.main as main
 import server.pptx_export as pptx_export
 
 
-SHARED_HEADERS = {"X-Structz-Owner-Key": "test-owner-a"}
-
-
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     database = tmp_path / "struct-z-test.db"
+    users = tmp_path / "users"
     monkeypatch.setattr(db, "DB_PATH", database)
+    monkeypatch.setattr(db, "USERS_DIR", users)
     monkeypatch.setattr(main, "DB_PATH", database)
+    monkeypatch.setattr(main, "USERS_DIR", users)
     with TestClient(main.app) as test_client:
+        login = test_client.post(
+            "/api/auth/login",
+            json={"username": "A00000000", "password": "000000"},
+        )
+        assert login.status_code == 200, login.text
         yield test_client
 
 
@@ -33,6 +38,146 @@ def load_sample(client: TestClient) -> dict:
     response = client.post("/api/project/sample", json={})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def logout(client: TestClient) -> None:
+    response = client.post("/api/auth/logout")
+    assert response.status_code == 200, response.text
+
+
+def login(client: TestClient, username: str, password: str):
+    return client.post(
+        "/api/auth/login",
+        json={"username": username, "password": password},
+    )
+
+
+def test_home_page_and_authentication_gate(client: TestClient) -> None:
+    logout(client)
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "芯片开发的小工具" in home.text
+    assert "3D 堆叠" in home.text
+
+    unauthenticated_project = client.get("/api/project")
+    assert unauthenticated_project.status_code == 401
+
+    structz = client.get("/structz", follow_redirects=False)
+    assert structz.status_code == 303
+    assert structz.headers["location"] == "/?next=%2Fstructz"
+
+    status = client.get("/api/auth/me")
+    assert status.status_code == 200
+    assert status.json() == {"authenticated": False, "user": None}
+
+    restored = login(client, "a00000000", "000000")
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["user"]["username"] == "A00000000"
+    assert restored.json()["user"]["role"] == "admin"
+    assert restored.json()["user"]["mustChangePassword"] is True
+    assert client.get("/structz").status_code == 200
+
+
+def test_account_format_and_default_password_rules(client: TestClient) -> None:
+    logout(client)
+    invalid = login(client, "123456789", "000000")
+    assert invalid.status_code == 422
+
+    restored = login(client, "A00000000", "000000")
+    assert restored.status_code == 200, restored.text
+    created = client.post(
+        "/api/admin/users",
+        json={"username": "b12345678", "role": "user"},
+    )
+    assert created.status_code == 200, created.text
+    assert created.json() == {"username": "b12345678", "defaultPassword": "345678"}
+    assert db.user_db_path("b12345678").name == "b12345678.db"
+
+    logout(client)
+    member_login = login(client, "B12345678", "345678")
+    assert member_login.status_code == 200, member_login.text
+    assert member_login.json()["user"]["username"] == "b12345678"
+    assert member_login.json()["user"]["role"] == "user"
+    assert member_login.json()["user"]["mustChangePassword"] is True
+
+    member_admin = client.get("/api/admin/users")
+    assert member_admin.status_code == 403
+
+    logout(client)
+    lower_login = login(client, "b12345678", "345678")
+    assert lower_login.status_code == 200, lower_login.text
+    assert lower_login.json()["user"]["username"] == "b12345678"
+
+    logout(client)
+    assert login(client, "A00000000", "000000").status_code == 200
+    lower_reset = client.post("/api/admin/users/b12345678/reset-password")
+    assert lower_reset.status_code == 200, lower_reset.text
+    assert lower_reset.json() == {"username": "b12345678", "defaultPassword": "345678"}
+
+
+def test_user_can_change_password_and_admin_can_reset_it(client: TestClient) -> None:
+    created = client.post(
+        "/api/admin/users",
+        json={"username": "D12345678", "role": "user"},
+    )
+    assert created.status_code == 200, created.text
+
+    logout(client)
+    assert login(client, "D12345678", "345678").status_code == 200
+    changed = client.post(
+        "/api/auth/change-password",
+        json={"currentPassword": "345678", "newPassword": "new-secret-123"},
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["mustChangePassword"] is False
+
+    logout(client)
+    assert login(client, "D12345678", "345678").status_code == 401
+    assert login(client, "D12345678", "new-secret-123").status_code == 200
+    logout(client)
+
+    assert login(client, "A00000000", "000000").status_code == 200
+    reset = client.post("/api/admin/users/D12345678/reset-password")
+    assert reset.status_code == 200, reset.text
+    assert reset.json() == {"username": "D12345678", "defaultPassword": "345678"}
+
+    logout(client)
+    reset_login = login(client, "D12345678", "345678")
+    assert reset_login.status_code == 200, reset_login.text
+    assert reset_login.json()["user"]["mustChangePassword"] is True
+
+
+def test_admin_account_management_delete_guards(client: TestClient) -> None:
+    created = client.post(
+        "/api/admin/users",
+        json={"username": "E12345678", "role": "user"},
+    )
+    assert created.status_code == 200, created.text
+    assert db.user_db_path("E12345678").exists()
+
+    deleted = client.delete("/api/admin/users/E12345678")
+    assert deleted.status_code == 200, deleted.text
+    assert not db.user_db_path("E12345678").exists()
+    assert all(
+        user["username"] != "E12345678"
+        for user in client.get("/api/admin/users").json()["users"]
+    )
+
+    self_delete = client.delete("/api/admin/users/A00000000")
+    assert self_delete.status_code == 400
+    assert "当前" in self_delete.json()["detail"]
+
+    duplicate = client.post(
+        "/api/admin/users",
+        json={"username": "F12345678", "role": "user"},
+    )
+    assert duplicate.status_code == 200
+    duplicate_again = client.post(
+        "/api/admin/users",
+        json={"username": "F12345678", "role": "user"},
+    )
+    assert duplicate_again.status_code == 409
 
 
 def test_empty_database_and_sample_project(client: TestClient) -> None:
@@ -100,6 +245,65 @@ def test_projects_are_isolated_and_switchable(client: TestClient) -> None:
     assert {item["id"] for item in listing["projects"]} == {first_id, second_id}
 
 
+def test_each_account_uses_an_independent_database(client: TestClient) -> None:
+    alice = "B12345678"
+    bob = "C12345678"
+    for username in (alice, bob):
+        created = client.post("/api/admin/users", json={"username": username})
+        assert created.status_code == 200, created.text
+
+    assert login(client, alice, alice[-6:]).status_code == 200
+    alice_sample = load_sample(client)
+    alice_sample_project_id = alice_sample["project"]["id"]
+    assert len(alice_sample["baseStructures"]) == 6
+    alice_private = client.post("/api/projects", json={"name": "Alice private"})
+    assert alice_private.status_code == 200, alice_private.text
+    alice_private_project_id = alice_private.json()["project"]["id"]
+
+    assert login(client, bob, bob[-6:]).status_code == 200
+    bob_snapshot = client.get("/api/project")
+    assert bob_snapshot.status_code == 200, bob_snapshot.text
+    assert bob_snapshot.json()["baseStructures"] == []
+    bob_projects = client.get("/api/projects").json()["projects"]
+    assert len(bob_projects) == 1
+    assert all(project["id"] != alice_private_project_id for project in bob_projects)
+
+    foreign_activation = client.post(
+        f"/api/projects/{alice_private_project_id}/activate",
+        json={},
+    )
+    assert foreign_activation.status_code == 404
+
+    bob_snapshot = bob_snapshot.json()
+    bob_snapshot["baseStructures"].append(
+        {
+            "id": "bob-base",
+            "name": "Bob component",
+            "length": 1,
+            "width": 2,
+            "height": 3,
+            "color": "#E15632",
+            "shapeType": "box",
+            "notes": "",
+            "sortOrder": 0,
+        }
+    )
+    assert client.put("/api/project", json=bob_snapshot).status_code == 200
+
+    assert login(client, alice, alice[-6:]).status_code == 200
+    restored_sample = client.post(
+        f"/api/projects/{alice_sample_project_id}/activate",
+        json={},
+    )
+    assert restored_sample.status_code == 200, restored_sample.text
+    restored = client.get("/api/project").json()
+    assert len(restored["baseStructures"]) == 6
+    assert all(item["name"] != "Bob component" for item in restored["baseStructures"])
+    assert db.user_db_path(alice) != db.user_db_path(bob)
+    assert db.user_db_path(alice).exists()
+    assert db.user_db_path(bob).exists()
+
+
 def test_duplicate_project_remaps_all_references(client: TestClient) -> None:
     original = load_sample(client)
     duplicated_response = client.post(
@@ -133,32 +337,241 @@ def test_shared_components_are_global_and_update_by_name(client: TestClient) -> 
         "shapeType": "cylinder",
         "notes": "跨项目复用",
     }
-    component["ownerName"] = "Tester A"
-    created = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
+    created = client.post("/api/shared-components", json=component)
     assert created.status_code == 200, created.text
     assert created.json()["color"] == "#2E5B4C"
 
     component["height"] = 4.5
-    updated = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
+    updated = client.post("/api/shared-components", json=component)
     assert updated.status_code == 200, updated.text
     assert updated.json()["id"] == created.json()["id"]
 
     client.post("/api/projects", json={"name": "共享库测试项目"})
-    listing = client.get("/api/shared-components", headers=SHARED_HEADERS)
+    listing = client.get("/api/shared-components")
     assert listing.status_code == 200, listing.text
     components = listing.json()["components"]
     assert len(components) == 1
     assert components[0]["name"] == "共享圆柱"
     assert components[0]["height"] == 4.5
     assert components[0]["shapeType"] == "cylinder"
-    assert components[0]["ownerName"] == "Tester A"
+    assert components[0]["ownerName"] == "A00000000"
     assert components[0]["editable"] is True
 
 
-def test_shared_component_permissions_follow_the_uploader(client: TestClient) -> None:
+def test_shared_composites_round_trip_with_dependencies(client: TestClient) -> None:
+    payload = {
+        "kind": "composite",
+        "name": "Shared composite assembly",
+        "notes": "Two boxes with a fixed offset",
+        "baseStructures": [
+            {
+                "id": "shared-base-a",
+                "name": "Shared box A",
+                "length": 2,
+                "width": 1,
+                "height": 3,
+                "color": "orange",
+                "shapeType": "box",
+                "notes": "",
+                "sortOrder": 0,
+            },
+            {
+                "id": "shared-base-b",
+                "name": "Shared box B",
+                "length": 2,
+                "width": 1,
+                "height": 3,
+                "color": "lightblue",
+                "shapeType": "box",
+                "notes": "",
+                "sortOrder": 1,
+            },
+        ],
+        "compositeStructure": {
+            "id": "shared-composite-a",
+            "name": "Shared composite assembly",
+            "description": "Two boxes with a fixed offset",
+            "sortOrder": 0,
+            "instances": [
+                {
+                    "id": "shared-instance-a",
+                    "name": "Left",
+                    "baseStructureId": "shared-base-a",
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "rotationZ": 0,
+                    "sortOrder": 0,
+                },
+                {
+                    "id": "shared-instance-b",
+                    "name": "Right",
+                    "baseStructureId": "shared-base-b",
+                    "x": 2,
+                    "y": 0,
+                    "z": 0,
+                    "rotationZ": 0,
+                    "sortOrder": 1,
+                },
+            ],
+        },
+    }
+    created = client.post("/api/shared-components", json=payload)
+    assert created.status_code == 200, created.text
+    component = created.json()
+    assert component["kind"] == "composite"
+    assert component["ownerName"] == "A00000000"
+    assert len(component["baseStructures"]) == 2
+    assert len(component["compositeStructure"]["instances"]) == 2
+    assert component["length"] == 4
+    assert component["width"] == 1
+    assert component["height"] == 3
+    assert component["color"] == "#FFA500"
+
+    listing = client.get("/api/shared-components")
+    assert listing.status_code == 200, listing.text
+    listed = listing.json()["components"]
+    assert len(listed) == 1
+    assert listed[0]["kind"] == "composite"
+    assert listed[0]["compositeStructure"]["instances"][1]["name"] == "Right"
+
+    payload["compositeStructure"]["instances"][1]["x"] = 4
+    updated = client.post("/api/shared-components", json=payload)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["id"] == component["id"]
+    assert updated.json()["length"] == 6
+
+    incomplete = {
+        **payload,
+        "name": "Incomplete shared composite",
+        "baseStructures": payload["baseStructures"][:1],
+    }
+    rejected = client.post("/api/shared-components", json=incomplete)
+    assert rejected.status_code == 422
+
+
+def test_shared_stacks_round_trip_with_all_dependencies(client: TestClient) -> None:
+    base = {
+        "id": "stack-base-a",
+        "name": "Stack box A",
+        "length": 2,
+        "width": 1,
+        "height": 3,
+        "color": "orange",
+        "shapeType": "box",
+        "notes": "",
+        "sortOrder": 0,
+    }
+    composite = {
+        "id": "stack-composite-a",
+        "name": "Stack assembly A",
+        "description": "Shared stack dependency",
+        "sortOrder": 0,
+        "instances": [
+            {
+                "id": "stack-instance-a",
+                "name": "Box instance",
+                "baseStructureId": "stack-base-a",
+                "x": 0,
+                "y": 0,
+                "z": 0,
+                "rotationZ": 0,
+                "sortOrder": 0,
+            }
+        ],
+    }
+    payload = {
+        "kind": "stack",
+        "name": "Shared stack A",
+        "notes": "Two stack items with one dependency",
+        "baseStructures": [base],
+        "compositeStructures": [composite],
+        "stackScene": {
+            "id": "shared-scene-a",
+            "name": "Shared stack scene",
+            "autoStackZ": True,
+            "baseZ": 0,
+            "stackGap": 0,
+            "items": [
+                {
+                    "id": "stack-item-a",
+                    "name": "Base item",
+                    "sourceType": "base",
+                    "sourceId": "stack-base-a",
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "rotationZ": 0,
+                    "mirrorX": False,
+                    "mirrorY": False,
+                    "visible": True,
+                    "showDimensions": True,
+                    "stackOrder": 0,
+                },
+                {
+                    "id": "stack-item-b",
+                    "name": "Composite item",
+                    "sourceType": "composite",
+                    "sourceId": "stack-composite-a",
+                    "x": 3,
+                    "y": 0,
+                    "z": 0,
+                    "rotationZ": 90,
+                    "mirrorX": True,
+                    "mirrorY": False,
+                    "visible": False,
+                    "showDimensions": False,
+                    "stackOrder": 1,
+                },
+            ],
+        },
+    }
+
+    created = client.post("/api/shared-components", json=payload)
+    assert created.status_code == 200, created.text
+    component = created.json()
+    assert component["kind"] == "stack"
+    assert component["ownerName"] == "A00000000"
+    assert len(component["baseStructures"]) == 1
+    assert len(component["compositeStructures"]) == 1
+    assert len(component["stackScene"]["items"]) == 2
+    assert component["stackScene"]["items"][1]["mirrorX"] is True
+    assert component["stackScene"]["items"][1]["visible"] is False
+    assert component["length"] == 4.5
+    assert component["width"] == 2
+    assert component["height"] == 3
+    assert component["color"] == "#FFA500"
+
+    listing = client.get("/api/shared-components")
+    assert listing.status_code == 200, listing.text
+    listed = listing.json()["components"]
+    assert len(listed) == 1
+    assert listed[0]["kind"] == "stack"
+    assert listed[0]["compositeStructures"][0]["instances"][0]["name"] == "Box instance"
+
+    payload["stackScene"]["items"][1]["x"] = 5
+    updated = client.post("/api/shared-components", json=payload)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["id"] == component["id"]
+    assert updated.json()["length"] == 6.5
+
+    missing_dependency = copy.deepcopy(payload)
+    missing_dependency["name"] = "Incomplete shared stack"
+    missing_dependency["baseStructures"] = []
+    rejected = client.post("/api/shared-components", json=missing_dependency)
+    assert rejected.status_code == 422
+
+
+def test_shared_component_permissions_follow_the_login_account(client: TestClient) -> None:
+    alice = "B12345678"
+    bob = "C12345678"
+    for username in (alice, bob):
+        account = client.post("/api/admin/users", json={"username": username})
+        assert account.status_code == 200, account.text
+        assert account.json()["defaultPassword"] == username[-6:]
+
     component = {
         "name": "Owner protected component",
-        "ownerName": "Alice",
         "length": 1,
         "width": 1,
         "height": 1,
@@ -166,33 +579,32 @@ def test_shared_component_permissions_follow_the_uploader(client: TestClient) ->
         "shapeType": "box",
         "notes": "",
     }
-    alice = {"X-Structz-Owner-Key": "alice-device"}
-    bob = {"X-Structz-Owner-Key": "bob-device"}
-    created = client.post("/api/shared-components", json=component, headers=alice)
+    assert login(client, alice, alice[-6:]).status_code == 200
+    created = client.post("/api/shared-components", json=component)
     assert created.status_code == 200, created.text
-    assert created.json()["ownerName"] == "Alice"
+    assert created.json()["ownerName"] == alice
     assert created.json()["editable"] is True
 
-    bob_listing = client.get("/api/shared-components", headers=bob)
+    assert login(client, bob, bob[-6:]).status_code == 200
+    bob_listing = client.get("/api/shared-components")
     assert bob_listing.status_code == 200
     assert bob_listing.json()["components"][0]["editable"] is False
-    assert bob_listing.json()["components"][0]["ownerName"] == "Alice"
+    assert bob_listing.json()["components"][0]["ownerName"] == alice
 
     component["height"] = 2
-    rejected_update = client.post("/api/shared-components", json=component, headers=bob)
+    rejected_update = client.post("/api/shared-components", json=component)
     assert rejected_update.status_code == 403
     rejected_delete = client.delete(
         "/api/shared-components/" + created.json()["id"],
-        headers=bob,
     )
     assert rejected_delete.status_code == 403
 
-    updated = client.post("/api/shared-components", json=component, headers=alice)
+    assert login(client, alice, alice[-6:]).status_code == 200
+    updated = client.post("/api/shared-components", json=component)
     assert updated.status_code == 200
     assert updated.json()["height"] == 2
     deleted = client.delete(
         "/api/shared-components/" + created.json()["id"],
-        headers=alice,
     )
     assert deleted.status_code == 200
     assert client.get("/api/shared-components").json()["components"] == []
@@ -210,12 +622,12 @@ def test_html_color_names_are_normalized_for_components_and_projects(
         "shapeType": "box",
         "notes": "",
     }
-    created = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
+    created = client.post("/api/shared-components", json=component)
     assert created.status_code == 200, created.text
     assert created.json()["color"] == "#ADD8E6"
 
     component["color"] = "not-a-color"
-    rejected = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
+    rejected = client.post("/api/shared-components", json=component)
     assert rejected.status_code == 422
 
     sample = load_sample(client)
@@ -323,9 +735,11 @@ def test_project_export_and_sqlite_backup(client: TestClient) -> None:
 
 
 def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeypatch) -> None:
-    database = tmp_path / "legacy.db"
-    monkeypatch.setattr(db, "DB_PATH", database)
-    with sqlite3.connect(database) as conn:
+    users = tmp_path / "users"
+    users.mkdir()
+    monkeypatch.setattr(db, "USERS_DIR", users)
+    user_database = db.user_db_path("A00000000")
+    with sqlite3.connect(user_database) as conn:
         conn.executescript(
             """
             CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -367,8 +781,8 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
             """
         )
 
-    db.init_db()
-    with sqlite3.connect(database) as conn:
+    db.init_user_db("A00000000")
+    with sqlite3.connect(user_database) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(stack_items)").fetchall()}
         base_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(base_structures)").fetchall()
@@ -385,7 +799,7 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
     assert row == ("保留实例", 5, 6, 7, 90, 0, 0, 1, 1)
     assert base_shape == ("box",)
 
-    snapshot = db.load_snapshot()
+    snapshot = db.load_snapshot("A00000000")
     item = snapshot.stackScene.items[0]
     assert item.name == "保留实例"
     assert item.visible is True
@@ -393,6 +807,86 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
     assert item.mirrorY is False
     assert item.showDimensions is True
     assert snapshot.baseStructures[0].shapeType == "box"
+
+
+def test_legacy_workspace_is_migrated_once_to_the_first_admin(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    database = tmp_path / "central.db"
+    users = tmp_path / "users"
+    monkeypatch.setattr(db, "DB_PATH", database)
+    monkeypatch.setattr(db, "USERS_DIR", users)
+    monkeypatch.setattr(main, "DB_PATH", database)
+    monkeypatch.setattr(main, "USERS_DIR", users)
+    with sqlite3.connect(database) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE base_structures (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                length REAL NOT NULL,
+                width REAL NOT NULL,
+                height REAL NOT NULL,
+                color TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE stack_scenes (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                auto_stack_z INTEGER NOT NULL DEFAULT 1,
+                base_z REAL NOT NULL DEFAULT 0,
+                stack_gap REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE stack_items (
+                id TEXT PRIMARY KEY,
+                scene_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                x REAL NOT NULL DEFAULT 0,
+                y REAL NOT NULL DEFAULT 0,
+                z REAL NOT NULL DEFAULT 0,
+                rotation_z REAL NOT NULL DEFAULT 0,
+                stack_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE workspace_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO projects VALUES ('main', '升级前项目', '2026-01-01T00:00:00+00:00');
+            INSERT INTO base_structures VALUES ('base-1', 'main', '迁移构件', 2, 3, 4, '#E15632', '', 0);
+            INSERT INTO stack_scenes VALUES ('main-scene', 'main', '主堆叠场', 1, 0, 0);
+            INSERT INTO stack_items VALUES ('stack-1', 'main-scene', '迁移实例', 'base', 'base-1', 5, 6, 7, 0, 0);
+            INSERT INTO workspace_state VALUES ('active_project_id', 'main');
+            """
+        )
+
+    with TestClient(main.app) as first_client:
+        login = first_client.post(
+            "/api/auth/login",
+            json={"username": "A00000000", "password": "000000"},
+        )
+        assert login.status_code == 200, login.text
+        snapshot = first_client.get("/api/project")
+        assert snapshot.status_code == 200, snapshot.text
+        assert snapshot.json()["project"]["name"] == "升级前项目"
+        assert snapshot.json()["baseStructures"][0]["name"] == "迁移构件"
+        assert snapshot.json()["stackScene"]["items"][0]["name"] == "迁移实例"
+
+    with TestClient(main.app) as second_client:
+        login = second_client.post(
+            "/api/auth/login",
+            json={"username": "A00000000", "password": "000000"},
+        )
+        assert login.status_code == 200, login.text
+        projects = second_client.get("/api/projects").json()["projects"]
+        assert len(projects) == 1
+        assert projects[0]["name"] == "升级前项目"
+
+    with sqlite3.connect(db.user_db_path("A00000000")) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 1
 
 
 def test_stack_views_payload_accepts_legacy_capture_formats() -> None:

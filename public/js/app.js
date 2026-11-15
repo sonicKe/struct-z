@@ -6,17 +6,16 @@ import {
   downloadProjectExport,
   downloadStackViewsPptx,
   duplicateProject,
+  fetchAuthStatus,
   fetchProject,
   fetchProjects,
   fetchSharedComponents,
   flushSave,
-  getSharedIdentity,
   importProject,
   loadSampleProject,
   queueSave,
   resetProject,
   saveSharedComponent,
-  setSharedOwnerName,
   setSaveStatusHandler,
 } from './api.js';
 import {
@@ -96,12 +95,23 @@ const dom = {
   duplicateBaseBtn: $('duplicate-base-btn'),
   newBaseShape: $('new-base-shape'),
   sharedLibraryBtn: $('shared-library-btn'),
+  sharedCompositeBtn: $('shared-composite-btn'),
+  baseSharedBtn: $('base-shared-btn'),
+  stackSharedBtn: $('stack-shared-btn'),
+  sharedLibraryCount: $('shared-library-count'),
+  sharedBaseCount: $('shared-base-count'),
+  sharedCompositeCount: $('shared-composite-count'),
+  sharedStackCount: $('shared-stack-count'),
 };
 
 const app = {
   snapshot: null,
+  user: null,
   projects: [],
   sharedComponents: [],
+  sharedLibraryFilter: 'all',
+  sharedLibraryIntent: 'all',
+  sharedStackName: null,
   ui: {
     baseId: null,
     compositeId: null,
@@ -569,6 +579,7 @@ function hydrate(snapshot, { save = true } = {}) {
   }
   normalizeSortOrders(snapshot.stackScene.items, 'stackOrder');
   app.snapshot = snapshot;
+  app.sharedStackName = null;
   ensureSelections();
   computeStack(app.snapshot);
   renderAll();
@@ -579,6 +590,7 @@ function hydrate(snapshot, { save = true } = {}) {
 function renderAll() {
   ensureSelections();
   syncDimensionToggles();
+  syncSharedLibraryBadges();
   renderProjectChrome();
   renderBaseList();
   renderBaseForm();
@@ -629,6 +641,22 @@ async function refreshProjects() {
 async function refreshSharedComponents() {
   const payload = await fetchSharedComponents();
   app.sharedComponents = payload.components || [];
+  syncSharedLibraryBadges();
+}
+
+
+function syncSharedLibraryBadges() {
+  const components = app.sharedComponents || [];
+  const baseCount = components.filter((component) => component.kind === 'base').length;
+  const compositeCount = components.filter((component) => component.kind === 'composite').length;
+  const stackCount = components.filter((component) => component.kind === 'stack').length;
+  if (dom.sharedLibraryCount) dom.sharedLibraryCount.textContent = String(components.length);
+  if (dom.sharedBaseCount) dom.sharedBaseCount.textContent = String(baseCount);
+  if (dom.sharedCompositeCount) dom.sharedCompositeCount.textContent = String(compositeCount);
+  if (dom.sharedStackCount) dom.sharedStackCount.textContent = String(stackCount);
+  if (dom.sharedLibraryBtn) {
+    dom.sharedLibraryBtn.title = `浏览公共共享库：${baseCount} 个基础构件，${compositeCount} 个组合结构，${stackCount} 个堆叠`;
+  }
 }
 
 
@@ -702,25 +730,62 @@ async function saveProjectCopy() {
 }
 
 
-function sharedComponentMarkup() {
-  if (!app.sharedComponents.length) {
-    return '<div class="shared-empty">共享库还是空的。先选中一个构件，再点击下方“上传当前构件”。</div>';
+function sharedComponentMarkup(filter = app.sharedLibraryFilter) {
+  const components = app.sharedComponents.filter((component) => (
+    filter === 'all'
+      ? true
+      : component.kind === filter
+  ));
+  if (!components.length) {
+    const emptyText = filter === 'base'
+      ? '共享库中还没有基础构件。可在上方“存入共享库”区域上传当前构件。'
+      : filter === 'composite'
+        ? '共享库中还没有组合结构。可在上方“存入共享库”区域上传当前组合。'
+        : filter === 'stack'
+          ? '共享库中还没有堆叠。可在上方“存入共享库”区域上传当前堆叠场。'
+          : '共享库还是空的。可上传基础构件、组合结构或完整堆叠场。';
+    return `<div class="shared-empty">${emptyText}</div>`;
   }
-  return app.sharedComponents
+  return components
     .map((component) => {
-      const owner = component.ownerName || '匿名用户';
-      const ownerLabel = component.editable ? '我的' : owner;
+      const isComposite = component.kind === 'composite';
+      const isStack = component.kind === 'stack';
+      const owner = component.ownerName || '未知账号';
+      const ownerLabel = component.editable ? `${owner} · 我的` : owner;
+      const instanceCount = component.compositeStructure?.instances?.length || 0;
+      const dependencyCount = component.baseStructures?.length || 0;
+      const kindLabel = isStack ? '堆叠' : isComposite ? '组合结构' : '基础构件';
+      const tagClass = isStack ? 'is-stack' : isComposite ? 'is-composite' : '';
+      const addLabel = isStack
+        ? '加入当前堆叠'
+        : isComposite
+          ? '加入项目（含依赖）'
+          : '加入当前项目';
+      let detail;
+      if (isStack) {
+        detail = `堆叠 · ${component.stackScene?.items?.length || 0} 个实例 · ${component.compositeStructures?.length || 0} 个组合 · ${dependencyCount} 个依赖 · ${formatNumber(component.length)} × ${formatNumber(component.width)} × ${formatNumber(component.height)}`;
+      } else if (isComposite) {
+        detail = `组合 · ${instanceCount} 个实例 · ${dependencyCount} 个依赖 · ${formatNumber(component.length)} × ${formatNumber(component.width)} × ${formatNumber(component.height)}`;
+      } else {
+        detail = `${escapeHtml(BASE_SHAPE_LABELS[component.shapeType] || BASE_SHAPE_LABELS.box)} · ${formatNumber(component.length)} × ${formatNumber(component.width)} × ${formatNumber(component.height)}`;
+      }
       return `
-        <div class="shared-item ${component.editable ? 'is-owned' : ''}">
+        <div class="shared-item ${component.editable ? 'is-owned' : ''}" data-shared-kind="${component.kind}">
           <span class="object-swatch" style="--swatch:${escapeHtml(component.color)}"></span>
           <span class="shared-item-copy">
-            <strong>${escapeHtml(component.name)} <em class="shared-owner-tag">${escapeHtml(ownerLabel)}</em></strong>
-            <span>${escapeHtml(BASE_SHAPE_LABELS[component.shapeType] || BASE_SHAPE_LABELS.box)} · ${formatNumber(component.length)} × ${formatNumber(component.width)} × ${formatNumber(component.height)}</span>
+            <strong>${escapeHtml(component.name)} <em class="shared-kind-tag ${tagClass}">${kindLabel}</em> <em class="shared-owner-tag">${escapeHtml(ownerLabel)}</em></strong>
+            <span>${detail}</span>
           </span>
           <span class="shared-item-actions">
-            <button class="btn btn-soft" type="button" data-add-shared="${escapeHtml(component.id)}">加入项目</button>
-            <button class="row-action" type="button" data-download-shared="${escapeHtml(component.id)}" title="下载为 JSON" aria-label="下载为 JSON">↓</button>
-            ${component.editable ? `<button class="row-action is-danger" type="button" data-delete-shared="${escapeHtml(component.id)}" title="从共享库删除" aria-label="从共享库删除">×</button>` : ''}
+            <button class="btn btn-shared-add" type="button" data-add-shared="${escapeHtml(component.id)}">${addLabel}</button>
+            <button class="shared-item-action" type="button" data-download-shared="${escapeHtml(component.id)}" title="下载为 JSON 文件">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3-3m-3 3-3-3M4 15.5h12"/></svg>
+              下载
+            </button>
+            ${component.editable ? `<button class="shared-item-action is-danger" type="button" data-delete-shared="${escapeHtml(component.id)}" title="从共享库删除">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 3.5h4M6 6l.7 10h6.6L14 6"/></svg>
+              删除
+            </button>` : ''}
           </span>
         </div>
       `;
@@ -729,27 +794,526 @@ function sharedComponentMarkup() {
 }
 
 
+function sharedNameState(name, kind) {
+  const lookup = String(name || '').trim().toLocaleLowerCase();
+  if (!lookup) return { match: null, existing: false, conflict: false };
+  const match = app.sharedComponents.find(
+    (component) => String(component.name || '').trim().toLocaleLowerCase() === lookup,
+  ) || null;
+  if (!match) return { match: null, existing: false, conflict: false };
+  const sameKind = match.kind === kind;
+  return {
+    match,
+    existing: Boolean(match.editable && sameKind),
+    conflict: !match.editable || !sameKind,
+  };
+}
+
+
+function defaultSharedStackName() {
+  const projectName = String(app.snapshot?.project?.name || '未命名项目').trim();
+  return `${projectName} · 堆叠`.slice(0, 120);
+}
+
+
+function sharedPayloadBase(base) {
+  return {
+    id: base.id,
+    name: base.name,
+    length: Number(base.length),
+    width: Number(base.width),
+    height: Number(base.height),
+    color: base.color,
+    shapeType: normalizedBaseShape(base),
+    notes: base.notes || '',
+    sortOrder: Number(base.sortOrder) || 0,
+  };
+}
+
+
+function sharedCompositePayload(composite) {
+  const instances = composite?.instances || [];
+  if (!instances.length) throw new Error('当前组合结构没有实例');
+  const baseById = new Map(app.snapshot.baseStructures.map((base) => [base.id, base]));
+  const dependencyIds = [...new Set(instances.map((instance) => instance.baseStructureId))];
+  const baseStructures = dependencyIds.map((id) => {
+    const base = baseById.get(id);
+    if (!base) throw new Error('组合结构引用了不存在的基础构件');
+    return sharedPayloadBase(base);
+  });
+  return {
+    kind: 'composite',
+    name: composite.name,
+    notes: composite.description || '',
+    baseStructures,
+    compositeStructure: {
+      id: composite.id,
+      name: composite.name,
+      description: composite.description || '',
+      instances: instances.map((instance, index) => ({
+        id: instance.id,
+        name: instance.name,
+        baseStructureId: instance.baseStructureId,
+        x: Number(instance.x) || 0,
+        y: Number(instance.y) || 0,
+        z: Number(instance.z) || 0,
+        rotationZ: Number(instance.rotationZ) || 0,
+        sortOrder: index,
+      })),
+      sortOrder: 0,
+    },
+  };
+}
+
+
+function sharedStackPayload(name) {
+  const scene = app.snapshot?.stackScene;
+  if (!scene?.items?.length) throw new Error('当前堆叠场为空');
+  const baseById = new Map(app.snapshot.baseStructures.map((base) => [base.id, base]));
+  const compositeById = new Map(
+    app.snapshot.compositeStructures.map((composite) => [composite.id, composite]),
+  );
+  const baseIds = new Set();
+  const compositeIds = new Set();
+
+  for (const item of scene.items) {
+    if (item.sourceType === 'base') {
+      if (!baseById.has(item.sourceId)) {
+        throw new Error(`堆叠项“${item.name}”引用了不存在的基础构件`);
+      }
+      baseIds.add(item.sourceId);
+      continue;
+    }
+    const composite = compositeById.get(item.sourceId);
+    if (!composite) {
+      throw new Error(`堆叠项“${item.name}”引用了不存在的组合结构`);
+    }
+    compositeIds.add(composite.id);
+    for (const instance of composite.instances) {
+      if (!baseById.has(instance.baseStructureId)) {
+        throw new Error(`组合“${composite.name}”缺少依赖基础构件`);
+      }
+      baseIds.add(instance.baseStructureId);
+    }
+  }
+
+  return {
+    kind: 'stack',
+    name,
+    notes: `包含 ${scene.items.length} 个堆叠实例`,
+    baseStructures: app.snapshot.baseStructures
+      .filter((base) => baseIds.has(base.id))
+      .map(sharedPayloadBase),
+    compositeStructures: app.snapshot.compositeStructures
+      .filter((composite) => compositeIds.has(composite.id))
+      .map((composite, compositeIndex) => ({
+        id: composite.id,
+        name: composite.name,
+        description: composite.description || '',
+        sortOrder: compositeIndex,
+        instances: composite.instances.map((instance, index) => ({
+          id: instance.id,
+          name: instance.name,
+          baseStructureId: instance.baseStructureId,
+          x: Number(instance.x) || 0,
+          y: Number(instance.y) || 0,
+          z: Number(instance.z) || 0,
+          rotationZ: Number(instance.rotationZ) || 0,
+          sortOrder: index,
+        })),
+      })),
+    stackScene: {
+      id: scene.id,
+      name: scene.name || '主堆叠场',
+      autoStackZ: scene.autoStackZ !== false,
+      baseZ: Number(scene.baseZ) || 0,
+      stackGap: Number(scene.stackGap) || 0,
+      items: scene.items.map((item, index) => ({
+        id: item.id,
+        name: item.name,
+        sourceType: item.sourceType,
+        sourceId: item.sourceId,
+        x: Number(item.x) || 0,
+        y: Number(item.y) || 0,
+        z: Number(item.z) || 0,
+        rotationZ: Number(item.rotationZ) || 0,
+        mirrorX: Boolean(item.mirrorX),
+        mirrorY: Boolean(item.mirrorY),
+        visible: item.visible !== false,
+        showDimensions: item.showDimensions !== false,
+        stackOrder: index,
+      })),
+    },
+  };
+}
+
+
+function sameSharedBase(target, source) {
+  return target.name === source.name
+    && Math.abs(Number(target.length) - Number(source.length)) < 1e-6
+    && Math.abs(Number(target.width) - Number(source.width)) < 1e-6
+    && Math.abs(Number(target.height) - Number(source.height)) < 1e-6
+    && String(target.color || '').toUpperCase() === String(source.color || '').toUpperCase()
+    && normalizedBaseShape(target) === normalizedBaseShape(source);
+}
+
+
+function materializeSharedBases(sourceBases) {
+  const existingBaseNames = new Set(app.snapshot.baseStructures.map((base) => base.name));
+  const baseIdMap = new Map();
+  const addedBases = [];
+
+  for (const sourceBase of sourceBases || []) {
+    let target = [...app.snapshot.baseStructures, ...addedBases].find(
+      (candidate) => sameSharedBase(candidate, sourceBase),
+    ) || null;
+    if (!target) {
+      const name = nextUniqueName(sourceBase.name, existingBaseNames);
+      existingBaseNames.add(name);
+      target = {
+        id: newId('base'),
+        name,
+        length: Number(sourceBase.length),
+        width: Number(sourceBase.width),
+        height: Number(sourceBase.height),
+        color: sourceBase.color,
+        shapeType: normalizedBaseShape(sourceBase),
+        notes: sourceBase.notes || '',
+        sortOrder: app.snapshot.baseStructures.length + addedBases.length,
+      };
+      addedBases.push(target);
+    }
+    baseIdMap.set(sourceBase.id, target.id);
+  }
+  return { baseIdMap, addedBases };
+}
+
+
+function sameSharedCompositeDesign(target, source, baseIdMap) {
+  if (target.name !== source.name || target.instances.length !== source.instances.length) {
+    return false;
+  }
+  const targetInstances = [...target.instances].sort(
+    (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0),
+  );
+  const sourceInstances = [...source.instances].sort(
+    (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0),
+  );
+  return sourceInstances.every((instance, index) => {
+    const targetInstance = targetInstances[index];
+    const mappedBaseId = baseIdMap.get(instance.baseStructureId);
+    return Boolean(mappedBaseId)
+      && targetInstance.name === instance.name
+      && targetInstance.baseStructureId === mappedBaseId
+      && Math.abs(Number(targetInstance.x) - Number(instance.x)) < 1e-6
+      && Math.abs(Number(targetInstance.y) - Number(instance.y)) < 1e-6
+      && Math.abs(Number(targetInstance.z) - Number(instance.z)) < 1e-6
+      && Math.abs(Number(targetInstance.rotationZ) - Number(instance.rotationZ)) < 1e-6;
+  });
+}
+
+
+function materializeSharedCompositeSet(sourceComposites, baseIdMap, { reuseExisting = true } = {}) {
+  const compositeIdMap = new Map();
+  const addedComposites = [];
+  const existingNames = new Set(
+    app.snapshot.compositeStructures.map((composite) => composite.name),
+  );
+
+  for (const source of sourceComposites || []) {
+    let target = null;
+    if (reuseExisting) {
+      target = [...app.snapshot.compositeStructures, ...addedComposites].find(
+        (candidate) => sameSharedCompositeDesign(candidate, source, baseIdMap),
+      ) || null;
+    }
+    if (!target) {
+      const instances = source.instances.map((instance, index) => {
+        const mappedBaseId = baseIdMap.get(instance.baseStructureId);
+        if (!mappedBaseId) throw new Error('共享组合缺少依赖基础构件');
+        return {
+          id: newId('inst'),
+          name: instance.name,
+          baseStructureId: mappedBaseId,
+          x: Number(instance.x) || 0,
+          y: Number(instance.y) || 0,
+          z: Number(instance.z) || 0,
+          rotationZ: Number(instance.rotationZ) || 0,
+          sortOrder: index,
+        };
+      });
+      const name = nextUniqueName(source.name, existingNames);
+      existingNames.add(name);
+      target = {
+        id: newId('composite'),
+        name,
+        description: source.description || '',
+        instances,
+        sortOrder: app.snapshot.compositeStructures.length + addedComposites.length,
+      };
+      addedComposites.push(target);
+    }
+    compositeIdMap.set(source.id, target.id);
+  }
+  return { compositeIdMap, composites: addedComposites };
+}
+
+
+function materializeSharedComposite(component) {
+  const payload = component.compositeStructure;
+  if (!payload?.instances?.length) throw new Error('共享组合没有可用实例');
+  const { baseIdMap, addedBases } = materializeSharedBases(component.baseStructures || []);
+  const { composites } = materializeSharedCompositeSet([payload], baseIdMap, {
+    reuseExisting: false,
+  });
+  const composite = composites[0];
+  if (!composite) throw new Error('共享组合没有可用实例');
+
+  app.snapshot.baseStructures.push(...addedBases);
+  app.snapshot.compositeStructures.push(composite);
+  app.ui.compositeId = composite.id;
+  app.ui.instanceId = null;
+  renderAll();
+  queueSnapshotSave();
+  return { composite, addedBases };
+}
+
+
+function materializeSharedStack(component) {
+  const scene = component.stackScene;
+  if (!scene?.items?.length) throw new Error('共享堆叠没有可用实例');
+  const { baseIdMap, addedBases } = materializeSharedBases(component.baseStructures || []);
+  const { compositeIdMap, composites } = materializeSharedCompositeSet(
+    component.compositeStructures || [],
+    baseIdMap,
+    { reuseExisting: true },
+  );
+  const existingNames = new Set(app.snapshot.stackScene.items.map((item) => item.name));
+  const startOrder = app.snapshot.stackScene.items.reduce(
+    (maximum, item) => Math.max(maximum, Number(item.stackOrder) || 0),
+    -1,
+  ) + 1;
+  const items = scene.items.map((source, index) => {
+    const mappedSourceId = source.sourceType === 'base'
+      ? baseIdMap.get(source.sourceId)
+      : compositeIdMap.get(source.sourceId);
+    if (!mappedSourceId) throw new Error('共享堆叠缺少依赖结构');
+    const name = nextUniqueName(source.name, existingNames);
+    existingNames.add(name);
+    return {
+      id: newId('stack'),
+      name,
+      sourceType: source.sourceType,
+      sourceId: mappedSourceId,
+      x: Number(source.x) || 0,
+      y: Number(source.y) || 0,
+      z: Number(source.z) || 0,
+      rotationZ: Number(source.rotationZ) || 0,
+      mirrorX: Boolean(source.mirrorX),
+      mirrorY: Boolean(source.mirrorY),
+      visible: source.visible !== false,
+      showDimensions: source.showDimensions !== false,
+      stackOrder: startOrder + index,
+    };
+  });
+
+  app.snapshot.baseStructures.push(...addedBases);
+  app.snapshot.compositeStructures.push(...composites);
+  app.snapshot.stackScene.items.push(...items);
+  computeStack(app.snapshot);
+  app.ui.stackId = items[0]?.id || app.ui.stackId;
+  app.ui.stackSelection.clear();
+  renderAll();
+  queueSnapshotSave();
+  return { items, addedBases, addedComposites: composites };
+}
+
+
+function sharedKindText(kind) {
+  if (kind === 'stack') return '堆叠';
+  if (kind === 'composite') return '组合结构';
+  return '基础构件';
+}
+
+
 function renderSharedLibraryModal() {
   const root = $('modal-root');
   const base = selectedBase();
-  const identity = getSharedIdentity();
+  const composite = selectedComposite();
+  const scene = app.snapshot?.stackScene;
+  const hasComposite = Boolean(composite?.instances?.length);
+  const hasStack = Boolean(scene?.items?.length);
+  const accountName = app.user?.username || '未获取到登录账号';
+  const baseCount = app.sharedComponents.filter((component) => component.kind === 'base').length;
+  const compositeCount = app.sharedComponents.filter((component) => component.kind === 'composite').length;
+  const stackCount = app.sharedComponents.filter((component) => component.kind === 'stack').length;
+  const activeFilter = ['all', 'base', 'composite', 'stack'].includes(app.sharedLibraryFilter)
+    ? app.sharedLibraryFilter
+    : 'all';
+  const intent = ['upload', 'use'].includes(app.sharedLibraryIntent)
+    ? app.sharedLibraryIntent
+    : 'all';
+  const focusedKind = intent !== 'all' && activeFilter !== 'all' ? activeFilter : '';
+  const baseState = sharedNameState(base?.name, 'base');
+  const compositeState = sharedNameState(composite?.name, 'composite');
+  const stackUploadName = app.sharedStackName === null
+    ? defaultSharedStackName()
+    : app.sharedStackName;
+  const stackState = sharedNameState(stackUploadName, 'stack');
+  const compositeDependencyCount = new Set(
+    (composite?.instances || []).map((instance) => instance.baseStructureId),
+  ).size;
+  const stackCompositeCount = new Set(
+    (scene?.items || [])
+      .filter((item) => item.sourceType === 'composite')
+      .map((item) => item.sourceId),
+  ).size;
+  const stackDependencyCount = new Set([
+    ...(scene?.items || [])
+      .filter((item) => item.sourceType === 'base')
+      .map((item) => item.sourceId),
+    ...(scene?.items || []).flatMap((item) => {
+      if (item.sourceType !== 'composite') return [];
+      const source = app.snapshot.compositeStructures.find((entry) => entry.id === item.sourceId);
+      return (source?.instances || []).map((instance) => instance.baseStructureId);
+    }),
+  ]).size;
+  const baseUploadLabel = !base
+    ? '请先选择基础构件'
+    : baseState.conflict
+      ? '名称冲突'
+      : baseState.existing
+        ? '更新共享条目'
+        : '存入共享库';
+  const compositeUploadLabel = !hasComposite
+    ? '请先选择非空组合'
+    : compositeState.conflict
+      ? '名称冲突'
+      : compositeState.existing
+        ? '更新共享条目'
+        : '连同依赖存入';
+  const stackUploadLabel = !hasStack
+    ? '请先加入堆叠'
+    : !stackUploadName.trim()
+      ? '请填写共享名称'
+      : stackState.conflict
+        ? '名称冲突'
+        : stackState.existing
+          ? '更新共享条目'
+          : '上传整个堆叠';
+  const stackNameStatus = !stackUploadName.trim()
+    ? '请填写共享名称。'
+    : stackState.conflict
+      ? `“${stackUploadName.trim()}”与 ${stackState.match?.ownerName || '其他账号'} 的${sharedKindText(stackState.match?.kind)}同名，请更换名称。`
+      : stackState.existing
+        ? '该名称已是你的共享堆叠，上传将更新原条目。'
+        : '默认取当前项目名，可修改；依赖构件和组合会一起保存。';
+  const intentLabel = activeFilter === 'all' ? '共享条目' : `共享${sharedKindText(activeFilter)}`;
+  const intentText = intent === 'upload'
+    ? `上传当前${activeFilter === 'all' ? '对象' : sharedKindText(activeFilter)}到公共共享库`
+    : `从公共共享库取用${intentLabel}`;
+
+  syncSharedLibraryBadges();
   root.innerHTML = `
     <div class="modal-backdrop" role="presentation">
       <div class="modal-card shared-modal" role="dialog" aria-modal="true" aria-labelledby="shared-modal-title">
-        <div class="modal-kicker">SHARED COMPONENTS</div>
-        <h3 id="shared-modal-title">公共共享库</h3>
-        <p>共享库写入服务器公共数据库：所有用户都可以加入项目或下载，只有上传者可以更新和删除。</p>
-        <div class="shared-identity">
-          <label class="field">
-            <span>我的上传署名</span>
-            <input class="input" data-shared-owner-name value="${escapeHtml(identity.name)}" maxlength="80" />
-          </label>
-          <small>署名用于展示；修改权限绑定当前浏览器身份。</small>
+        <div class="shared-dialog-head">
+          <div>
+            <div class="modal-kicker">SHARED LIBRARY / 共享库</div>
+            <h3 id="shared-modal-title">公共共享库</h3>
+            <p class="shared-intro">上传基础构件、组合结构或完整堆叠场，也可以直接取用到当前项目。所有登录账号都可浏览。</p>
+          </div>
+          <div class="shared-account-chip" data-shared-account>
+            <span>当前登录账号</span>
+            <strong>${escapeHtml(accountName)}</strong>
+          </div>
         </div>
-        <div class="shared-list" id="shared-list">${sharedComponentMarkup()}</div>
-        <div class="modal-actions">
+
+        ${intent !== 'all' ? `<div class="shared-intent-banner is-${intent}" data-shared-intent>
+          <span class="shared-intent-mark">${intent === 'upload' ? '上传' : '取用'}</span>
+          <strong>${escapeHtml(intentText)}</strong>
+        </div>` : ''}
+
+        <section class="shared-step shared-upload-step">
+          <div class="shared-step-heading">
+            <span class="shared-step-number">1</span>
+            <span class="shared-step-copy">
+              <strong>存入共享库</strong>
+              <small>上传当前选中的对象；同名且属于你的条目会直接更新。</small>
+            </span>
+          </div>
+
+          <div class="shared-upload-grid">
+            <article class="shared-upload-card ${base ? '' : 'is-empty'} ${focusedKind === 'base' ? 'is-focused' : ''}" data-shared-upload-kind="base">
+              <div class="shared-upload-main">
+                <span class="object-swatch" style="--swatch:${escapeHtml(base?.color || '#c9c2b3')}"></span>
+                <span class="shared-upload-copy">
+                  <span class="shared-upload-kind">基础构件</span>
+                  <strong>${base ? escapeHtml(base.name) : '当前未选择'}</strong>
+                  <small>${base ? `${escapeHtml(BASE_SHAPE_LABELS[normalizedBaseShape(base)] || BASE_SHAPE_LABELS.box)} · ${formatNumber(base.length)} × ${formatNumber(base.width)} × ${formatNumber(base.height)}` : '先在左侧“构件库”中选择一个基础构件'}</small>
+                </span>
+              </div>
+              <button class="btn btn-shared-upload" type="button" data-shared-save-base ${base && !baseState.conflict ? '' : 'disabled'}>${baseUploadLabel}</button>
+              ${baseState.conflict ? `<small class="shared-upload-warning">“${escapeHtml(base?.name || '')}”与 ${escapeHtml(baseState.match?.ownerName || '其他账号')} 的${sharedKindText(baseState.match?.kind)}同名，请先修改当前对象名称。</small>` : `<small class="shared-upload-note">${base ? (baseState.existing ? '该名称已是你的共享条目，上传将更新原条目。' : '上传后其他账号可直接加入自己的项目。') : '选择基础构件后即可存入共享库。'}</small>`}
+            </article>
+
+            <article class="shared-upload-card ${hasComposite ? '' : 'is-empty'} ${focusedKind === 'composite' ? 'is-focused' : ''}" data-shared-upload-kind="composite">
+              <div class="shared-upload-main">
+                <span class="object-swatch" style="--swatch:#7f91aa"></span>
+                <span class="shared-upload-copy">
+                  <span class="shared-upload-kind">组合结构</span>
+                  <strong>${hasComposite ? escapeHtml(composite.name) : '当前未选择'}</strong>
+                  <small>${hasComposite ? `${composite.instances.length} 个实例 · ${compositeDependencyCount} 个依赖构件` : '先在中栏选择一个至少包含 1 个实例的组合'}</small>
+                </span>
+              </div>
+              <button class="btn btn-shared-upload" type="button" data-shared-save-composite ${hasComposite && !compositeState.conflict ? '' : 'disabled'}>${compositeUploadLabel}</button>
+              ${compositeState.conflict ? `<small class="shared-upload-warning">“${escapeHtml(composite?.name || '')}”与 ${escapeHtml(compositeState.match?.ownerName || '其他账号')} 的${sharedKindText(compositeState.match?.kind)}同名，请先修改当前组合名称。</small>` : `<small class="shared-upload-note">${hasComposite ? (compositeState.existing ? '该名称已是你的共享组合，上传将更新原条目。' : '依赖的基础构件会随组合一起保存。') : '选择非空组合后即可连同依赖存入。'}</small>`}
+            </article>
+
+            <article class="shared-upload-card ${hasStack ? '' : 'is-empty'} ${focusedKind === 'stack' ? 'is-focused' : ''}" data-shared-upload-kind="stack">
+              <div class="shared-upload-main">
+                <span class="object-swatch" style="--swatch:#6f7f91"></span>
+                <span class="shared-upload-copy">
+                  <span class="shared-upload-kind">堆叠场</span>
+                  <strong>${hasStack ? `${scene.items.length} 个堆叠实例` : '当前堆叠场为空'}</strong>
+                  <small>${hasStack ? `${stackCompositeCount} 个组合 · ${stackDependencyCount} 个依赖构件` : '先在右侧堆叠场加入至少一个结构'}</small>
+                </span>
+              </div>
+              <button class="btn btn-shared-upload" type="button" data-shared-save-stack ${hasStack && stackUploadName.trim() && !stackState.conflict ? '' : 'disabled'}>${stackUploadLabel}</button>
+              <label class="shared-upload-name">
+                <span>共享名称</span>
+                <input class="input" type="text" maxlength="120" value="${escapeHtml(stackUploadName)}" data-shared-stack-name aria-label="共享堆叠名称" />
+              </label>
+              <small class="shared-upload-name-status ${stackState.conflict ? 'shared-upload-warning' : 'shared-upload-note'}" data-shared-stack-name-status>${stackNameStatus}</small>
+            </article>
+          </div>
+        </section>
+
+        <section class="shared-step">
+          <div class="shared-step-heading">
+            <span class="shared-step-number">2</span>
+            <span class="shared-step-copy">
+              <strong>从共享库取用</strong>
+              <small>“加入”会复制一份；共享堆叠会追加到当前堆叠场，不会覆盖已有内容。</small>
+            </span>
+            <span class="shared-stats">
+              <span><b>${baseCount}</b> 构件</span>
+              <span><b>${compositeCount}</b> 组件</span>
+              <span><b>${stackCount}</b> 堆叠</span>
+            </span>
+          </div>
+          <div class="shared-filter-bar" role="tablist" aria-label="共享库类型">
+            <button class="shared-filter-tab ${activeFilter === 'all' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${activeFilter === 'all'}" data-shared-filter="all">全部 <span>${baseCount + compositeCount + stackCount}</span></button>
+            <button class="shared-filter-tab ${activeFilter === 'base' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${activeFilter === 'base'}" data-shared-filter="base">基础构件 <span>${baseCount}</span></button>
+            <button class="shared-filter-tab ${activeFilter === 'composite' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${activeFilter === 'composite'}" data-shared-filter="composite">组合结构 <span>${compositeCount}</span></button>
+            <button class="shared-filter-tab ${activeFilter === 'stack' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${activeFilter === 'stack'}" data-shared-filter="stack">堆叠 <span>${stackCount}</span></button>
+          </div>
+          <div class="shared-list" id="shared-list">${sharedComponentMarkup(activeFilter)}</div>
+        </section>
+
+        <div class="shared-modal-footer">
+          <span>只有上传账号可以更新或删除自己的共享条目。</span>
           <button class="btn btn-ghost" type="button" data-shared-close>关闭</button>
-          <button class="btn btn-primary" type="button" data-shared-save ${base ? '' : 'disabled'}>上传当前构件</button>
         </div>
       </div>
     </div>
@@ -762,33 +1326,69 @@ function renderSharedLibraryModal() {
   root.querySelector('.modal-backdrop').addEventListener('click', (event) => {
     if (event.target.classList.contains('modal-backdrop')) close();
   });
-  root.querySelector('[data-shared-owner-name]').addEventListener('change', (event) => {
-    const identity = setSharedOwnerName(event.target.value);
-    event.target.value = identity.name;
-    toast('共享署名已更新为“' + identity.name + '”', 'success');
+  root.querySelectorAll('[data-shared-filter]').forEach((button) => {
+    button.addEventListener('click', () => {
+      app.sharedLibraryFilter = button.dataset.sharedFilter;
+      renderSharedLibraryModal();
+    });
   });
   root.querySelectorAll('[data-add-shared]').forEach((button) => {
     button.addEventListener('click', () => {
       const component = app.sharedComponents.find((item) => item.id === button.dataset.addShared);
       if (!component) return;
-      const names = new Set(app.snapshot.baseStructures.map((item) => item.name));
-      const created = {
-        id: newId('base'),
-        name: nextUniqueName(component.name, names),
-        length: component.length,
-        width: component.width,
-        height: component.height,
-        color: component.color,
-        shapeType: component.shapeType,
-        notes: component.notes || '',
-        sortOrder: app.snapshot.baseStructures.length,
-      };
-      app.snapshot.baseStructures.push(created);
-      app.ui.baseId = created.id;
-      renderAll();
-      queueSnapshotSave();
-      close();
-      toast('已从共享库加入“' + created.name + '”', 'success');
+      if (component.kind === 'stack') {
+        try {
+          const { items, addedBases, addedComposites } = materializeSharedStack(component);
+          close();
+          toast(
+            `已追加共享堆叠“${component.name}”：${items.length} 个实例`
+              + (addedBases.length ? `，新增 ${addedBases.length} 个依赖构件` : '')
+              + (addedComposites.length ? `、${addedComposites.length} 个组合` : ''),
+            'success',
+            6000,
+          );
+        } catch (error) {
+          toast('加入共享堆叠失败：' + error.message, 'error', 5000);
+        }
+        return;
+      }
+      if (component.kind === 'composite') {
+        try {
+          const { composite: addedComposite, addedBases } = materializeSharedComposite(component);
+          close();
+          toast(
+            '已从共享库加入组合“' + addedComposite.name + '”'
+              + (addedBases.length ? '及 ' + addedBases.length + ' 个依赖构件' : ''),
+            'success',
+            5000,
+          );
+        } catch (error) {
+          toast('加入共享组合失败：' + error.message, 'error', 5000);
+        }
+        return;
+      }
+      try {
+        const names = new Set(app.snapshot.baseStructures.map((item) => item.name));
+        const created = {
+          id: newId('base'),
+          name: nextUniqueName(component.name, names),
+          length: component.length,
+          width: component.width,
+          height: component.height,
+          color: component.color,
+          shapeType: component.shapeType,
+          notes: component.notes || '',
+          sortOrder: app.snapshot.baseStructures.length,
+        };
+        app.snapshot.baseStructures.push(created);
+        app.ui.baseId = created.id;
+        renderAll();
+        queueSnapshotSave();
+        close();
+        toast('已从共享库加入“' + created.name + '”', 'success');
+      } catch (error) {
+        toast('加入共享构件失败：' + error.message, 'error', 5000);
+      }
     });
   });
   root.querySelectorAll('[data-download-shared]').forEach((button) => {
@@ -816,12 +1416,15 @@ function renderSharedLibraryModal() {
       }
     });
   });
-  root.querySelector('[data-shared-save]').addEventListener('click', async (event) => {
+  root.querySelector('[data-shared-save-base]').addEventListener('click', async (event) => {
     const current = selectedBase();
     if (!current) return;
+    const state = sharedNameState(current.name, 'base');
+    if (state.conflict) return;
     event.currentTarget.disabled = true;
     try {
       await saveSharedComponent({
+        kind: 'base',
         name: current.name,
         length: current.length,
         width: current.width,
@@ -832,17 +1435,217 @@ function renderSharedLibraryModal() {
       });
       await refreshSharedComponents();
       renderSharedLibraryModal();
-      toast('“' + current.name + '”已上传到共享库', 'success');
+      toast(
+        '基础构件“' + current.name + '”已' + (state.existing ? '更新到' : '存入') + '共享库',
+        'success',
+      );
     } catch (error) {
       event.currentTarget.disabled = false;
       toast('上传共享库失败：' + error.message, 'error', 5000);
     }
   });
+  root.querySelector('[data-shared-save-composite]').addEventListener('click', async (event) => {
+    const current = selectedComposite();
+    if (!current) return;
+    const state = sharedNameState(current.name, 'composite');
+    if (state.conflict) return;
+    event.currentTarget.disabled = true;
+    try {
+      await saveSharedComponent(sharedCompositePayload(current));
+      await refreshSharedComponents();
+      renderSharedLibraryModal();
+      toast(
+        '组合结构“' + current.name + '”已'
+          + (state.existing ? '更新，依赖构件同步更新' : '连同依赖构件存入共享库'),
+        'success',
+        5000,
+      );
+    } catch (error) {
+      event.currentTarget.disabled = false;
+      toast('上传共享组合失败：' + error.message, 'error', 5000);
+    }
+  });
+
+  const stackNameInput = root.querySelector('[data-shared-stack-name]');
+  const stackSaveButton = root.querySelector('[data-shared-save-stack]');
+  const stackNameStatusNode = root.querySelector('[data-shared-stack-name-status]');
+  const syncStackUploadState = () => {
+    const name = stackNameInput.value;
+    app.sharedStackName = name;
+    const state = sharedNameState(name, 'stack');
+    const trimmed = name.trim();
+    stackSaveButton.disabled = !hasStack || !trimmed || state.conflict;
+    stackSaveButton.textContent = !hasStack
+      ? '请先加入堆叠'
+      : !trimmed
+        ? '请填写共享名称'
+        : state.conflict
+          ? '名称冲突'
+          : state.existing
+            ? '更新共享条目'
+            : '上传整个堆叠';
+    stackNameStatusNode.className = 'shared-upload-name-status '
+      + (state.conflict ? 'shared-upload-warning' : 'shared-upload-note');
+    stackNameStatusNode.textContent = !trimmed
+      ? '请填写共享名称。'
+      : state.conflict
+        ? `“${trimmed}”与 ${state.match?.ownerName || '其他账号'} 的${sharedKindText(state.match?.kind)}同名，请更换名称。`
+        : state.existing
+          ? '该名称已是你的共享堆叠，上传将更新原条目。'
+          : '默认取当前项目名，可修改；依赖构件和组合会一起保存。';
+  };
+  stackNameInput.addEventListener('input', syncStackUploadState);
+  stackSaveButton.addEventListener('click', async (event) => {
+    const name = stackNameInput.value.trim();
+    if (!hasStack || !name) return;
+    const state = sharedNameState(name, 'stack');
+    if (state.conflict) return;
+    event.currentTarget.disabled = true;
+    try {
+      await saveSharedComponent(sharedStackPayload(name));
+      app.sharedStackName = name;
+      await refreshSharedComponents();
+      renderSharedLibraryModal();
+      toast(
+        `堆叠“${name}”已${state.existing ? '更新，依赖结构同步更新' : '连同依赖结构与组合存入共享库'}`,
+        'success',
+        5000,
+      );
+    } catch (error) {
+      event.currentTarget.disabled = false;
+      toast('上传共享堆叠失败：' + error.message, 'error', 5000);
+    }
+  });
+
+  if (intent !== 'all') {
+    window.requestAnimationFrame(() => {
+      const target = intent === 'upload'
+        ? root.querySelector(`[data-shared-upload-kind="${activeFilter}"]`)
+        : root.querySelector('#shared-list');
+      target?.scrollIntoView({ block: 'nearest' });
+    });
+  }
 }
 
 
-async function openSharedLibrary() {
+function openSharedAreaActions(kind) {
+  if (!['base', 'composite', 'stack'].includes(kind)) return;
+  const root = $('modal-root');
+  const base = selectedBase();
+  const composite = selectedComposite();
+  const scene = app.snapshot?.stackScene;
+  const counts = {
+    base: app.sharedComponents.filter((component) => component.kind === 'base').length,
+    composite: app.sharedComponents.filter((component) => component.kind === 'composite').length,
+    stack: app.sharedComponents.filter((component) => component.kind === 'stack').length,
+  };
+  const config = {
+    base: {
+      title: '基础构件',
+      uploadTitle: '上传当前构件',
+      uploadHint: base ? `把“${base.name}”存入公共共享库` : '请先在左侧选择一个基础构件',
+      useTitle: '使用共享构件',
+      useHint: `浏览共享库中的 ${counts.base} 个基础构件`,
+      currentTitle: base?.name || '当前未选择基础构件',
+      currentHint: base
+        ? `${BASE_SHAPE_LABELS[normalizedBaseShape(base)] || BASE_SHAPE_LABELS.box} · ${formatNumber(base.length)} × ${formatNumber(base.width)} × ${formatNumber(base.height)}`
+        : '上传前需要先在左侧构件库中选中一个构件',
+      canUpload: Boolean(base),
+      color: base?.color || '#c9c2b3',
+    },
+    composite: {
+      title: '组合结构',
+      uploadTitle: '上传当前组合',
+      uploadHint: composite ? `把“${composite.name}”及依赖构件存入公共共享库` : '请先在中栏选择一个组合结构',
+      useTitle: '使用共享组件',
+      useHint: `浏览共享库中的 ${counts.composite} 个组合结构`,
+      currentTitle: composite?.name || '当前未选择组合结构',
+      currentHint: composite
+        ? `${composite.instances.length} 个实例 · 依赖构件会随组件一起保存`
+        : '上传前需要先选择一个至少包含 1 个实例的组合',
+      canUpload: Boolean(composite?.instances?.length),
+      color: '#7f91aa',
+    },
+    stack: {
+      title: '堆叠场',
+      uploadTitle: '上传当前堆叠',
+      uploadHint: scene?.items?.length
+        ? `把当前 ${scene.items.length} 个堆叠实例及依赖结构存入公共共享库`
+        : '请先在堆叠场加入至少一个结构',
+      useTitle: '使用共享堆叠',
+      useHint: `浏览共享库中的 ${counts.stack} 个堆叠，并追加到当前堆叠场`,
+      currentTitle: scene?.items?.length ? `${scene.items.length} 个堆叠实例` : '当前堆叠场为空',
+      currentHint: scene?.items?.length
+        ? '使用共享堆叠时采用追加方式，不会覆盖现有堆叠'
+        : '上传前需要先建立堆叠内容',
+      canUpload: Boolean(scene?.items?.length),
+      color: '#6f7f91',
+    },
+  }[kind];
+
+  root.innerHTML = `
+    <div class="modal-backdrop" role="presentation">
+      <div class="modal-card shared-action-modal" role="dialog" aria-modal="true" aria-labelledby="shared-action-title">
+        <div class="modal-kicker">SHARED LIBRARY / ${escapeHtml(config.title)}</div>
+        <h3 id="shared-action-title">共享${escapeHtml(config.title)}</h3>
+        <p class="shared-action-intro">请选择这次要执行的操作。上传和使用都会打开公共共享库。</p>
+        <div class="shared-action-object">
+          <span class="object-swatch" style="--swatch:${escapeHtml(config.color)}"></span>
+          <span>
+            <strong>${escapeHtml(config.currentTitle)}</strong>
+            <small>${escapeHtml(config.currentHint)}</small>
+          </span>
+        </div>
+        <div class="shared-action-options">
+          <button class="shared-action-option" type="button" data-shared-choice="upload" ${config.canUpload ? '' : 'disabled'}>
+            <span class="shared-action-icon is-upload" aria-hidden="true">↑</span>
+            <span class="shared-action-copy">
+              <strong>${escapeHtml(config.uploadTitle)}</strong>
+              <small>${escapeHtml(config.uploadHint)}</small>
+            </span>
+            <span class="shared-action-arrow" aria-hidden="true">→</span>
+          </button>
+          <button class="shared-action-option" type="button" data-shared-choice="use">
+            <span class="shared-action-icon is-use" aria-hidden="true">↓</span>
+            <span class="shared-action-copy">
+              <strong>${escapeHtml(config.useTitle)}</strong>
+              <small>${escapeHtml(config.useHint)}</small>
+            </span>
+            <span class="shared-action-arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+        <div class="shared-action-footer">
+          <span>共享库内容对全部登录账号可见，只有上传者可以更新或删除。</span>
+          <button class="btn btn-ghost" type="button" data-shared-action-close>取消</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const close = () => {
+    root.innerHTML = '';
+  };
+  root.querySelector('[data-shared-action-close]').addEventListener('click', close);
+  root.querySelector('.modal-backdrop').addEventListener('click', (event) => {
+    if (event.target.classList.contains('modal-backdrop')) close();
+  });
+  root.querySelectorAll('[data-shared-choice]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.disabled) return;
+      const intent = button.dataset.sharedChoice;
+      close();
+      openSharedLibrary(kind, { intent });
+    });
+  });
+}
+
+
+async function openSharedLibrary(filter = 'all', { intent = 'all' } = {}) {
   try {
+    app.sharedLibraryFilter = ['all', 'base', 'composite', 'stack'].includes(filter)
+      ? filter
+      : 'all';
+    app.sharedLibraryIntent = ['upload', 'use'].includes(intent) ? intent : 'all';
     await refreshSharedComponents();
     renderSharedLibraryModal();
   } catch (error) {
@@ -866,7 +1669,7 @@ function openHelpPage() {
               <li>选择矩形体、圆柱体或球体，输入长宽高与颜色。</li>
               <li>“等比缩放”会同时改变三个实际尺寸，并同步到所有引用它的组合与堆叠。</li>
               <li>CSV / JSON 可导入，也可导出并下载模板。</li>
-              <li>共享库支持上传、下载、加入项目；只有上传者可修改。</li>
+              <li>点击本区醒目的“共享”按钮，可选择上传当前构件或使用共享构件；只有上传者可修改。</li>
             </ul>
           </section>
           <section class="help-section">
@@ -875,6 +1678,7 @@ function openHelpPage() {
               <li>把基础构件加为实例，输入实例名和 X / Y / Z 坐标。</li>
               <li>实例支持 90° 旋转，也可以在预览中直接拖动。</li>
               <li>导出 JSON 会包含依赖的基础构件，方便在其他项目导入。</li>
+              <li>中栏“共享组合结构”入口可选择上传当前组合，或使用共享组件；组合依赖会一起保存。</li>
               <li>在堆叠场勾选多个实例，可反向保存为新的组合结构。</li>
             </ul>
           </section>
@@ -886,6 +1690,7 @@ function openHelpPage() {
               <li>拖动时按 Shift 可临时关闭吸附。</li>
               <li>Z 比例只改变显示高度，不改变真实坐标。</li>
               <li>XY 尺寸可按实例分别开关，字号可调。</li>
+              <li>“共享堆叠”可保存整个场景及依赖结构；使用共享堆叠时会追加到当前场景。</li>
             </ul>
           </section>
           <section class="help-section">
@@ -2444,13 +3249,62 @@ function downloadCompositeTemplate() {
 
 
 function exportSharedComponentFile(component) {
-  const payload = {
-    format: 'structz-base',
-    version: 1,
-    baseStructures: [baseRecordForExport(component)],
-  };
+  const isComposite = component.kind === 'composite';
+  const isStack = component.kind === 'stack';
+  let payload;
+  if (isStack) {
+    if (!component.stackScene?.items?.length) {
+      toast('共享堆叠数据不完整，无法下载', 'error');
+      return;
+    }
+    payload = {
+      format: 'structz-stack-bundle',
+      version: 1,
+      name: component.name,
+      baseStructures: component.baseStructures || [],
+      compositeStructures: component.compositeStructures || [],
+      stackScene: component.stackScene,
+    };
+  } else if (isComposite) {
+    const bases = component.baseStructures || [];
+    const baseById = new Map(bases.map((base) => [base.id, base]));
+    const composite = component.compositeStructure;
+    if (!composite) {
+      toast('共享组合数据不完整，无法下载', 'error');
+      return;
+    }
+    payload = {
+      format: 'structz-composite-bundle',
+      version: 1,
+      baseStructures: bases.map(baseRecordForExport),
+      compositeStructures: [
+        {
+          name: component.name,
+          description: composite.description || component.notes || '',
+          instances: composite.instances.map((instance) => ({
+            name: instance.name,
+            baseStructureId: instance.baseStructureId,
+            baseStructureName: baseById.get(instance.baseStructureId)?.name || '',
+            x: instance.x,
+            y: instance.y,
+            z: instance.z,
+            rotationZ: instance.rotationZ,
+          })),
+        },
+      ],
+    };
+  } else {
+    payload = {
+      format: 'structz-base',
+      version: 1,
+      baseStructures: [baseRecordForExport(component)],
+    };
+  }
   downloadTextFile(
-    'struct-z-shared-' + safeFilePart(component.name) + '.json',
+    'struct-z-shared-'
+      + (isStack ? 'stack-' : isComposite ? 'composite-' : 'base-')
+      + safeFilePart(component.name)
+      + '.json',
     JSON.stringify(payload, null, 2),
     'application/json;charset=utf-8',
   );
@@ -2597,6 +3451,10 @@ const STACK_VIEW_EXPORTS = [
   },
 ];
 
+const VIEW_CAPTURE_WIDTH = 1600;
+const VIEW_CAPTURE_HEIGHT = 900;
+const VIEW_CAPTURE_ASPECT = VIEW_CAPTURE_WIDTH / VIEW_CAPTURE_HEIGHT;
+
 
 function normalizeCapture(capture) {
   if (typeof capture === 'string' && capture.startsWith('data:image/')) {
@@ -2604,6 +3462,34 @@ function normalizeCapture(capture) {
   }
   if (capture && typeof capture.dataUrl === 'string') return capture;
   throw new Error('视图截图数据无效，请刷新页面后重试');
+}
+
+
+function captureIsClipped(capture) {
+  const edges = capture?.clippedEdges;
+  return Boolean(edges && (edges.left || edges.right || edges.top || edges.bottom));
+}
+
+
+function captureObliqueView(stage, azimuth) {
+  let capture = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const framePadding = 1.12 + attempt * 0.18;
+    stage.perspectiveCamera.aspect = VIEW_CAPTURE_ASPECT;
+    stage.perspectiveCamera.updateProjectionMatrix();
+    stage.setObliqueView(azimuth, 45, {
+      aspect: VIEW_CAPTURE_ASPECT,
+      framePadding,
+    });
+    stage.renderFrame();
+    capture = normalizeCapture(stage.captureImage({
+      width: VIEW_CAPTURE_WIDTH,
+      height: VIEW_CAPTURE_HEIGHT,
+      shadows: true,
+    }));
+    if (!captureIsClipped(capture)) break;
+  }
+  return capture;
 }
 
 
@@ -2621,8 +3507,18 @@ function captureStackViewImages(onProgress = () => {}) {
 
     for (const definition of STACK_VIEW_EXPORTS) {
       if (definition.azimuth !== undefined) {
-        stage.setObliqueView(definition.azimuth, 45);
-        stage.renderFrame();
+        const capture = captureObliqueView(stage, definition.azimuth);
+        images.push({
+          key: definition.key,
+          title: definition.title,
+          caption: definition.caption,
+          dataUrl: capture.dataUrl,
+          width: capture.width,
+          height: capture.height,
+        });
+        completed += 1;
+        onProgress(completed, total, definition.title);
+        continue;
       } else {
         stage.setView(definition.view, { fit: true });
       }
@@ -2715,7 +3611,10 @@ function bindHeaderEvents() {
   });
   dom.newProjectBtn.addEventListener('click', createNewProject);
   dom.saveAsProjectBtn.addEventListener('click', saveProjectCopy);
-  dom.sharedLibraryBtn.addEventListener('click', openSharedLibrary);
+  dom.sharedLibraryBtn.addEventListener('click', () => openSharedLibrary('all'));
+  dom.baseSharedBtn.addEventListener('click', () => openSharedAreaActions('base'));
+  dom.sharedCompositeBtn.addEventListener('click', () => openSharedAreaActions('composite'));
+  dom.stackSharedBtn.addEventListener('click', () => openSharedAreaActions('stack'));
 
   $('sample-btn').addEventListener('click', loadSample);
   $('reset-btn').addEventListener('click', resetAll);
@@ -2819,11 +3718,13 @@ async function init() {
   exposeDebugApi();
 
   try {
-    const [projectsPayload, sharedPayload, snapshot] = await Promise.all([
+    const [projectsPayload, sharedPayload, authPayload, snapshot] = await Promise.all([
       fetchProjects(),
       fetchSharedComponents(),
+      fetchAuthStatus(),
       fetchProject(),
     ]);
+    app.user = authPayload.user;
     app.projects = projectsPayload.projects || [];
     app.sharedComponents = sharedPayload.components || [];
     hydrate(snapshot, { save: false });

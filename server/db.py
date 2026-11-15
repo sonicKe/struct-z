@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import json
+import math
+import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
-from .config import DB_PATH, PROJECT_ID, SCENE_ID
+from .config import DB_PATH, PROJECT_ID, SCENE_ID, USERS_DIR
 from .models import (
     BaseStructure,
     CompositeInstance,
@@ -20,6 +24,8 @@ from .models import (
     StackScene,
 )
 
+USERNAME_PATTERN = re.compile(r"^[A-Za-z][0-9]{8}$")
+
 
 def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -33,7 +39,7 @@ def scene_id_for_project(project_id: str) -> str:
     return SCENE_ID if project_id == PROJECT_ID else f"{project_id}-scene"
 
 
-SCHEMA = """
+USER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -108,12 +114,17 @@ CREATE TABLE IF NOT EXISTS workspace_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+"""
+
+CENTRAL_SCHEMA = """
 
 CREATE TABLE IF NOT EXISTS shared_components (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     owner_key TEXT NOT NULL DEFAULT '',
     owner_name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'base',
+    payload_json TEXT NOT NULL DEFAULT '',
     length REAL NOT NULL CHECK (length > 0),
     width REAL NOT NULL CHECK (width > 0),
     height REAL NOT NULL CHECK (height > 0),
@@ -122,16 +133,46 @@ CREATE TABLE IF NOT EXISTS shared_components (
     notes TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS central_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
-def connect() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=20)
+def normalize_username(username: str) -> str:
+    normalized = str(username or "").strip()
+    if not USERNAME_PATTERN.fullmatch(normalized):
+        raise ValueError("账号格式必须为 1 位字母加 8 位数字，例如 A12345678")
+    return normalized
+
+
+def user_db_path(username: str) -> Path:
+    return USERS_DIR / f"{normalize_username(username)}.db"
+
+
+def _connect_database(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=20)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+def connect() -> sqlite3.Connection:
+    return _connect_database(DB_PATH)
+
+
+def connect_user(username: str) -> sqlite3.Connection:
+    return _connect_database(user_db_path(username))
+
+
+def delete_user_db(username: str) -> None:
+    path = user_db_path(username)
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
 def _read_active_project_id(conn: sqlite3.Connection) -> str:
@@ -156,29 +197,18 @@ def _read_active_project_id(conn: sqlite3.Connection) -> str:
     return str(project_id)
 
 
-def get_active_project_id() -> str:
-    with closing(connect()) as conn:
-        return _read_active_project_id(conn)
-
-
-def set_active_project_id(project_id: str) -> ProjectSnapshot:
-    with closing(connect()) as conn, conn:
-        exists = conn.execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
-        if exists is None:
-            raise ValueError(f"项目不存在：{project_id}")
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return (
         conn.execute(
-            """
-            INSERT INTO workspace_state(key, value) VALUES ('active_project_id', ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-            """,
-            (project_id,),
-        )
-    return load_snapshot(project_id)
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        is not None
+    )
 
 
-def init_db() -> None:
-    with closing(connect()) as conn, conn:
-        conn.executescript(SCHEMA)
+def _apply_user_schema_migrations(conn: sqlite3.Connection) -> None:
+    if _table_exists(conn, "stack_items"):
         stack_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(stack_items)").fetchall()
         }
@@ -191,6 +221,7 @@ def init_db() -> None:
         for column, statement in migrations.items():
             if column not in stack_columns:
                 conn.execute(statement)
+    if _table_exists(conn, "base_structures"):
         base_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(base_structures)").fetchall()
         }
@@ -198,84 +229,136 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE base_structures ADD COLUMN shape_type TEXT NOT NULL DEFAULT 'box'"
             )
-        shared_columns = {
-            row["name"] for row in conn.execute("PRAGMA table_info(shared_components)").fetchall()
-        }
-        shared_migrations = {
-            "owner_key": "ALTER TABLE shared_components ADD COLUMN owner_key TEXT NOT NULL DEFAULT ''",
-            "owner_name": "ALTER TABLE shared_components ADD COLUMN owner_name TEXT NOT NULL DEFAULT ''",
-        }
-        for column, statement in shared_migrations.items():
-            if column not in shared_columns:
-                conn.execute(statement)
-        row = conn.execute("SELECT id FROM projects WHERE id = ?", (PROJECT_ID,)).fetchone()
-        if row is None:
-            conn.execute(
-                "INSERT INTO projects(id, name, updated_at) VALUES (?, ?, ?)",
-                (PROJECT_ID, "未命名结构研究", utc_now()),
-            )
-        scene = conn.execute("SELECT id FROM stack_scenes WHERE id = ?", (SCENE_ID,)).fetchone()
-        if scene is None:
-            conn.execute(
-                """
-                INSERT INTO stack_scenes(id, project_id, name, auto_stack_z, base_z, stack_gap)
-                VALUES (?, ?, ?, 1, 0, 0)
-                """,
-                (SCENE_ID, PROJECT_ID, "主堆叠场"),
-            )
-        state = conn.execute(
-            "SELECT value FROM workspace_state WHERE key = 'active_project_id'"
-        ).fetchone()
-        if state is None:
-            conn.execute(
-                "INSERT INTO workspace_state(key, value) VALUES ('active_project_id', ?)",
-                (PROJECT_ID,),
-            )
 
 
-def load_snapshot(project_id: str | None = None) -> ProjectSnapshot:
-    with closing(connect()) as conn:
-        target_project_id = project_id or _read_active_project_id(conn)
-        project_row = conn.execute(
-            "SELECT id, name, updated_at FROM projects WHERE id = ?", (target_project_id,)
-        ).fetchone()
-        if project_row is None:
-            raise ValueError(f"项目不存在：{target_project_id}")
+def _apply_shared_schema_migrations(conn: sqlite3.Connection) -> None:
+    shared_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(shared_components)").fetchall()
+    }
+    shared_migrations = {
+        "owner_key": "ALTER TABLE shared_components ADD COLUMN owner_key TEXT NOT NULL DEFAULT ''",
+        "owner_name": "ALTER TABLE shared_components ADD COLUMN owner_name TEXT NOT NULL DEFAULT ''",
+        "kind": "ALTER TABLE shared_components ADD COLUMN kind TEXT NOT NULL DEFAULT 'base'",
+        "payload_json": "ALTER TABLE shared_components ADD COLUMN payload_json TEXT NOT NULL DEFAULT ''",
+    }
+    for column, statement in shared_migrations.items():
+        if column not in shared_columns:
+            conn.execute(statement)
 
-        base_rows = conn.execute(
-            "SELECT * FROM base_structures WHERE project_id = ? ORDER BY sort_order, rowid",
-            (target_project_id,),
-        ).fetchall()
-        composite_rows = conn.execute(
-            "SELECT * FROM composite_structures WHERE project_id = ? ORDER BY sort_order, rowid",
-            (target_project_id,),
-        ).fetchall()
-        instance_rows = conn.execute(
+
+def _seed_default_project(conn: sqlite3.Connection) -> None:
+    row = conn.execute("SELECT id FROM projects WHERE id = ?", (PROJECT_ID,)).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO projects(id, name, updated_at) VALUES (?, ?, ?)",
+            (PROJECT_ID, "未命名结构研究", utc_now()),
+        )
+    scene = conn.execute("SELECT id FROM stack_scenes WHERE id = ?", (SCENE_ID,)).fetchone()
+    if scene is None:
+        conn.execute(
             """
-            SELECT ci.*
-            FROM composite_instances ci
-            JOIN composite_structures cs ON cs.id = ci.composite_id
-            WHERE cs.project_id = ?
-            ORDER BY ci.composite_id, ci.sort_order, ci.rowid
+            INSERT INTO stack_scenes(id, project_id, name, auto_stack_z, base_z, stack_gap)
+            VALUES (?, ?, ?, 1, 0, 0)
             """,
-            (target_project_id,),
-        ).fetchall()
-        scene_row = conn.execute(
-            "SELECT * FROM stack_scenes WHERE project_id = ? ORDER BY rowid LIMIT 1",
-            (target_project_id,),
-        ).fetchone()
-        if scene_row is None:
-            scene_row = {
-                "id": SCENE_ID,
-                "name": "主堆叠场",
-                "auto_stack_z": 1,
-                "base_z": 0,
-                "stack_gap": 0,
-            }
-        item_rows = conn.execute(
-            "SELECT * FROM stack_items WHERE scene_id = ? ORDER BY stack_order, rowid",
-            (scene_row["id"],),
-        ).fetchall()
+            (SCENE_ID, PROJECT_ID, "主堆叠场"),
+        )
+    state = conn.execute(
+        "SELECT value FROM workspace_state WHERE key = 'active_project_id'"
+    ).fetchone()
+    if state is None:
+        conn.execute(
+            "INSERT INTO workspace_state(key, value) VALUES ('active_project_id', ?)",
+            (PROJECT_ID,),
+        )
+
+
+def get_active_project_id(username: str) -> str:
+    with closing(connect_user(username)) as conn:
+        return _read_active_project_id(conn)
+
+
+def set_active_project_id(project_id: str, username: str) -> ProjectSnapshot:
+    with closing(connect_user(username)) as conn, conn:
+        exists = conn.execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if exists is None:
+            raise ValueError(f"项目不存在：{project_id}")
+        conn.execute(
+            """
+            INSERT INTO workspace_state(key, value) VALUES ('active_project_id', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (project_id,),
+        )
+    return load_snapshot(username, project_id)
+
+
+def init_db() -> None:
+    with closing(connect()) as conn, conn:
+        conn.executescript(CENTRAL_SCHEMA)
+        _apply_shared_schema_migrations(conn)
+        if _table_exists(conn, "projects"):
+            conn.executescript(USER_SCHEMA)
+            _apply_user_schema_migrations(conn)
+
+
+def init_user_db(username: str, *, seed_default: bool = True) -> None:
+    with closing(connect_user(username)) as conn, conn:
+        conn.executescript(USER_SCHEMA)
+        _apply_user_schema_migrations(conn)
+        if seed_default:
+            _seed_default_project(conn)
+
+
+def load_snapshot(username: str, project_id: str | None = None) -> ProjectSnapshot:
+    with closing(connect_user(username)) as conn:
+        return _load_snapshot_from_conn(conn, project_id)
+
+
+def _load_snapshot_from_conn(
+    conn: sqlite3.Connection,
+    project_id: str | None = None,
+) -> ProjectSnapshot:
+    target_project_id = project_id or _read_active_project_id(conn)
+    project_row = conn.execute(
+        "SELECT id, name, updated_at FROM projects WHERE id = ?", (target_project_id,)
+    ).fetchone()
+    if project_row is None:
+        raise ValueError(f"项目不存在：{target_project_id}")
+
+    base_rows = conn.execute(
+        "SELECT * FROM base_structures WHERE project_id = ? ORDER BY sort_order, rowid",
+        (target_project_id,),
+    ).fetchall()
+    composite_rows = conn.execute(
+        "SELECT * FROM composite_structures WHERE project_id = ? ORDER BY sort_order, rowid",
+        (target_project_id,),
+    ).fetchall()
+    instance_rows = conn.execute(
+        """
+        SELECT ci.*
+        FROM composite_instances ci
+        JOIN composite_structures cs ON cs.id = ci.composite_id
+        WHERE cs.project_id = ?
+        ORDER BY ci.composite_id, ci.sort_order, ci.rowid
+        """,
+        (target_project_id,),
+    ).fetchall()
+    scene_row = conn.execute(
+        "SELECT * FROM stack_scenes WHERE project_id = ? ORDER BY rowid LIMIT 1",
+        (target_project_id,),
+    ).fetchone()
+    if scene_row is None:
+        scene_row = {
+            "id": SCENE_ID,
+            "name": "主堆叠场",
+            "auto_stack_z": 1,
+            "base_z": 0,
+            "stack_gap": 0,
+        }
+    item_rows = conn.execute(
+        "SELECT * FROM stack_items WHERE scene_id = ? ORDER BY stack_order, rowid",
+        (scene_row["id"],),
+    ).fetchall()
 
     instances_by_composite: dict[str, list[CompositeInstance]] = {}
     for row in instance_rows:
@@ -352,16 +435,18 @@ def load_snapshot(project_id: str | None = None) -> ProjectSnapshot:
 
 
 def save_snapshot(
-    snapshot: ProjectSnapshot, project_id: str | None = None
+    snapshot: ProjectSnapshot,
+    username: str,
+    project_id: str | None = None,
 ) -> ProjectSnapshot:
-    target_project_id = project_id or get_active_project_id()
+    target_project_id = project_id or get_active_project_id(username)
     target_scene_id = scene_id_for_project(target_project_id)
     snapshot.schemaVersion = 1
     snapshot.project.id = target_project_id
     snapshot.stackScene.id = target_scene_id
     snapshot.project.updatedAt = utc_now()
 
-    with closing(connect()) as conn, conn:
+    with closing(connect_user(username)) as conn, conn:
         conn.execute(
             "DELETE FROM stack_items WHERE scene_id IN "
             "(SELECT id FROM stack_scenes WHERE project_id = ?)",
@@ -484,7 +569,7 @@ def save_snapshot(
                 ),
             )
 
-    return load_snapshot(target_project_id)
+    return load_snapshot(username, target_project_id)
 
 
 def remap_snapshot_ids(snapshot: ProjectSnapshot) -> ProjectSnapshot:
@@ -514,8 +599,8 @@ def remap_snapshot_ids(snapshot: ProjectSnapshot) -> ProjectSnapshot:
     return clone
 
 
-def list_projects() -> ProjectList:
-    with closing(connect()) as conn:
+def list_projects(username: str) -> ProjectList:
+    with closing(connect_user(username)) as conn:
         active_project_id = _read_active_project_id(conn)
         rows = conn.execute(
             """
@@ -549,7 +634,9 @@ def list_projects() -> ProjectList:
 
 
 def create_project(
-    name: str, source: ProjectSnapshot | None = None
+    name: str,
+    username: str,
+    source: ProjectSnapshot | None = None,
 ) -> ProjectSnapshot:
     project_id = new_record_id("project")
     snapshot = source.model_copy(deep=True) if source else ProjectSnapshot(
@@ -558,68 +645,456 @@ def create_project(
     )
     snapshot = remap_snapshot_ids(snapshot)
     snapshot.project.name = name
-    save_snapshot(snapshot, project_id)
-    return set_active_project_id(project_id)
+    save_snapshot(snapshot, username, project_id)
+    return set_active_project_id(project_id, username)
 
 
-def duplicate_active_project(name: str) -> ProjectSnapshot:
-    return create_project(name, load_snapshot())
+def duplicate_active_project(name: str, username: str) -> ProjectSnapshot:
+    return create_project(name, username, load_snapshot(username))
 
 
-def _shared_component_from_row(row: sqlite3.Row, owner_key: str) -> SharedComponent:
+_LEGACY_PROJECT_TABLES = (
+    "projects",
+    "base_structures",
+    "composite_structures",
+    "composite_instances",
+    "stack_scenes",
+    "stack_items",
+    "workspace_state",
+)
+
+
+def _user_workspace_is_empty(conn: sqlite3.Connection) -> bool:
+    if not _table_exists(conn, "projects"):
+        return True
+    projects = conn.execute("SELECT id FROM projects").fetchall()
+    if not projects:
+        return True
+    if len(projects) != 1 or projects[0]["id"] != PROJECT_ID:
+        return False
+    for table in ("base_structures", "composite_structures", "stack_items"):
+        count = conn.execute(f"SELECT COUNT(*) AS count FROM {table}").fetchone()["count"]
+        if count:
+            return False
+    return True
+
+
+def _migrate_legacy_workspace(admin_username: str) -> bool:
+    with closing(connect_user(admin_username)) as target, target:
+        target.executescript(USER_SCHEMA)
+        _apply_user_schema_migrations(target)
+        if not _user_workspace_is_empty(target):
+            return True
+
+        target.commit()
+        target.execute("ATTACH DATABASE ? AS legacy", (str(DB_PATH),))
+        available = {
+            row["name"]
+            for row in target.execute(
+                "SELECT name FROM legacy.sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        if not set(_LEGACY_PROJECT_TABLES).issubset(available):
+            return False
+        legacy_count = target.execute(
+            "SELECT COUNT(*) AS count FROM legacy.projects"
+        ).fetchone()["count"]
+        if not legacy_count:
+            return False
+
+        for table in (
+            "stack_items",
+            "stack_scenes",
+            "composite_instances",
+            "composite_structures",
+            "base_structures",
+            "projects",
+            "workspace_state",
+        ):
+            target.execute(f"DELETE FROM {table}")
+
+        target.execute(
+            "INSERT INTO projects(id, name, updated_at) "
+            "SELECT id, name, updated_at FROM legacy.projects"
+        )
+        target.execute(
+            "INSERT INTO base_structures"
+            "(id, project_id, name, length, width, height, color, shape_type, notes, sort_order) "
+            "SELECT id, project_id, name, length, width, height, color, shape_type, notes, sort_order "
+            "FROM legacy.base_structures"
+        )
+        target.execute(
+            "INSERT INTO composite_structures"
+            "(id, project_id, name, description, sort_order) "
+            "SELECT id, project_id, name, description, sort_order "
+            "FROM legacy.composite_structures"
+        )
+        target.execute(
+            "INSERT INTO composite_instances"
+            "(id, composite_id, base_structure_id, name, x, y, z, rotation_z, sort_order) "
+            "SELECT id, composite_id, base_structure_id, name, x, y, z, rotation_z, sort_order "
+            "FROM legacy.composite_instances"
+        )
+        target.execute(
+            "INSERT INTO stack_scenes"
+            "(id, project_id, name, auto_stack_z, base_z, stack_gap) "
+            "SELECT id, project_id, name, auto_stack_z, base_z, stack_gap "
+            "FROM legacy.stack_scenes"
+        )
+        target.execute(
+            "INSERT INTO stack_items"
+            "(id, scene_id, name, source_type, source_id, x, y, z, rotation_z, "
+            "mirror_x, mirror_y, visible, show_dimensions, stack_order) "
+            "SELECT id, scene_id, name, source_type, source_id, x, y, z, rotation_z, "
+            "mirror_x, mirror_y, visible, show_dimensions, stack_order "
+            "FROM legacy.stack_items"
+        )
+        target.execute(
+            "INSERT INTO workspace_state(key, value) "
+            "SELECT key, value FROM legacy.workspace_state"
+        )
+    return True
+
+
+def initialize_user_databases() -> None:
+    with closing(connect()) as central:
+        if not _table_exists(central, "user_accounts"):
+            return
+        accounts = [
+            row["username"]
+            for row in central.execute(
+                "SELECT username FROM user_accounts ORDER BY created_at, rowid"
+            ).fetchall()
+        ]
+        admin = central.execute(
+            "SELECT username FROM user_accounts "
+            "WHERE role = 'admin' ORDER BY created_at, rowid LIMIT 1"
+        ).fetchone()
+        migrated = central.execute(
+            "SELECT value FROM central_meta WHERE key = 'legacy_projects_migrated'"
+        ).fetchone()
+        has_legacy_projects = (
+            _table_exists(central, "projects")
+            and central.execute("SELECT COUNT(*) AS count FROM projects").fetchone()["count"] > 0
+        )
+
+    if admin and not migrated and has_legacy_projects:
+        if _migrate_legacy_workspace(admin["username"]):
+            with closing(connect()) as central, central:
+                central.execute(
+                    "INSERT INTO central_meta(key, value) "
+                    "VALUES ('legacy_projects_migrated', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                )
+
+    for username in accounts:
+        init_user_db(username)
+
+
+def _shared_composite_summary(
+    composite: CompositeStructure,
+    bases: list[BaseStructure],
+) -> tuple[float, float, float, str]:
+    base_by_id = {base.id: base for base in bases}
+    min_x = math.inf
+    max_x = -math.inf
+    min_y = math.inf
+    max_y = -math.inf
+    min_z = math.inf
+    max_z = -math.inf
+
+    for instance in composite.instances:
+        base = base_by_id[instance.baseStructureId]
+        angle = math.radians(float(instance.rotationZ) or 0)
+        cos = abs(math.cos(angle))
+        sin = abs(math.sin(angle))
+        extent_x = cos * base.length + sin * base.width
+        extent_y = sin * base.length + cos * base.width
+        min_x = min(min_x, instance.x - extent_x / 2)
+        max_x = max(max_x, instance.x + extent_x / 2)
+        min_y = min(min_y, instance.y - extent_y / 2)
+        max_y = max(max_y, instance.y + extent_y / 2)
+        min_z = min(min_z, instance.z)
+        max_z = max(max_z, instance.z + base.height)
+
+    first_base = base_by_id[composite.instances[0].baseStructureId]
+    return max_x - min_x, max_y - min_y, max_z - min_z, first_base.color
+
+
+def _shared_composite_bounds(
+    composite: CompositeStructure,
+    bases: list[BaseStructure],
+) -> tuple[float, float, float, float, float, float, str]:
+    base_by_id = {base.id: base for base in bases}
+    min_x = math.inf
+    max_x = -math.inf
+    min_y = math.inf
+    max_y = -math.inf
+    min_z = math.inf
+    max_z = -math.inf
+
+    for instance in composite.instances:
+        base = base_by_id[instance.baseStructureId]
+        angle = math.radians(float(instance.rotationZ) or 0)
+        cos = abs(math.cos(angle))
+        sin = abs(math.sin(angle))
+        extent_x = cos * base.length + sin * base.width
+        extent_y = sin * base.length + cos * base.width
+        min_x = min(min_x, instance.x - extent_x / 2)
+        max_x = max(max_x, instance.x + extent_x / 2)
+        min_y = min(min_y, instance.y - extent_y / 2)
+        max_y = max(max_y, instance.y + extent_y / 2)
+        min_z = min(min_z, instance.z)
+        max_z = max(max_z, instance.z + base.height)
+
+    first_base = base_by_id[composite.instances[0].baseStructureId]
+    return min_x, min_y, min_z, max_x, max_y, max_z, first_base.color
+
+
+def _shared_stack_summary(
+    scene: StackScene,
+    bases: list[BaseStructure],
+    composites: list[CompositeStructure],
+) -> tuple[float, float, float, str]:
+    base_by_id = {base.id: base for base in bases}
+    composite_by_id = {composite.id: composite for composite in composites}
+    min_x = math.inf
+    max_x = -math.inf
+    min_y = math.inf
+    max_y = -math.inf
+    min_z = math.inf
+    max_z = -math.inf
+    color = "#8C8C82"
+
+    for index, item in enumerate(scene.items):
+        if item.sourceType == "base":
+            base = base_by_id[item.sourceId]
+            source_min_x = -base.length / 2
+            source_max_x = base.length / 2
+            source_min_y = -base.width / 2
+            source_max_y = base.width / 2
+            source_min_z = 0
+            source_max_z = base.height
+            item_color = base.color
+        else:
+            composite = composite_by_id[item.sourceId]
+            (
+                source_min_x,
+                source_min_y,
+                source_min_z,
+                source_max_x,
+                source_max_y,
+                source_max_z,
+                item_color,
+            ) = _shared_composite_bounds(composite, bases)
+
+        angle = math.radians(float(item.rotationZ) or 0)
+        cos = abs(math.cos(angle))
+        sin = abs(math.sin(angle))
+        source_width = source_max_x - source_min_x
+        source_depth = source_max_y - source_min_y
+        extent_x = cos * source_width + sin * source_depth
+        extent_y = sin * source_width + cos * source_depth
+        min_x = min(min_x, item.x - extent_x / 2)
+        max_x = max(max_x, item.x + extent_x / 2)
+        min_y = min(min_y, item.y - extent_y / 2)
+        max_y = max(max_y, item.y + extent_y / 2)
+        min_z = min(min_z, item.z + source_min_z)
+        max_z = max(max_z, item.z + source_max_z)
+        if index == 0:
+            color = item_color
+
+    return max_x - min_x, max_y - min_y, max_z - min_z, color
+
+
+def _shared_component_from_row(row: sqlite3.Row, username: str) -> SharedComponent:
     row_owner = row["owner_key"] or ""
+    kind = row["kind"] or "base"
+    common = {
+        "id": row["id"],
+        "name": row["name"],
+        "ownerName": row["owner_name"] or "",
+        "editable": not row_owner or row_owner == username,
+        "length": row["length"],
+        "width": row["width"],
+        "height": row["height"],
+        "color": row["color"],
+        "notes": row["notes"],
+        "updatedAt": row["updated_at"],
+    }
+    if kind == "composite":
+        payload = json.loads(row["payload_json"] or "{}")
+        bases = [
+            BaseStructure.model_validate(item)
+            for item in payload.get("baseStructures", [])
+        ]
+        composite_data = payload.get("compositeStructure")
+        composite = (
+            CompositeStructure.model_validate(composite_data)
+            if composite_data is not None
+            else None
+        )
+        return SharedComponent(
+            kind="composite",
+            shapeType="box",
+            baseStructures=bases,
+            compositeStructure=composite,
+            **common,
+        )
+    if kind == "stack":
+        payload = json.loads(row["payload_json"] or "{}")
+        bases = [
+            BaseStructure.model_validate(item)
+            for item in payload.get("baseStructures", [])
+        ]
+        composites = [
+            CompositeStructure.model_validate(item)
+            for item in payload.get("compositeStructures", [])
+        ]
+        stack_data = payload.get("stackScene")
+        scene = StackScene.model_validate(stack_data) if stack_data is not None else None
+        return SharedComponent(
+            kind="stack",
+            shapeType="box",
+            baseStructures=bases,
+            compositeStructure=None,
+            compositeStructures=composites,
+            stackScene=scene,
+            **common,
+        )
     return SharedComponent(
-        id=row["id"],
-        name=row["name"],
-        ownerName=row["owner_name"] or "",
-        editable=not row_owner or row_owner == owner_key,
-        length=row["length"],
-        width=row["width"],
-        height=row["height"],
-        color=row["color"],
+        kind="base",
         shapeType=row["shape_type"],
-        notes=row["notes"],
-        updatedAt=row["updated_at"],
+        baseStructures=[],
+        compositeStructure=None,
+        compositeStructures=[],
+        stackScene=None,
+        **common,
     )
 
 
-def list_shared_components(owner_key: str = "") -> list[SharedComponent]:
+def list_shared_components(username: str = "") -> list[SharedComponent]:
     with closing(connect()) as conn:
         rows = conn.execute(
             "SELECT * FROM shared_components ORDER BY updated_at DESC, rowid DESC"
         ).fetchall()
-    return [_shared_component_from_row(row, owner_key) for row in rows]
+    return [_shared_component_from_row(row, username) for row in rows]
 
 
 def upsert_shared_component(
     data: SharedComponentInput,
-    owner_key: str = "",
-    owner_name: str = "",
+    username: str = "",
 ) -> SharedComponent:
-    owner_key = (owner_key or "").strip()
-    if not owner_key:
+    username = (username or "").strip()
+    if not username:
         raise ValueError("\u7f3a\u5c11\u4e0a\u4f20\u8005\u6807\u8bc6\uff0c\u65e0\u6cd5\u5199\u5165\u5171\u4eab\u5e93")
+    normalized_composite: CompositeStructure | None = None
+    normalized_composites: list[CompositeStructure] = []
+    shared_bases: list[BaseStructure] = []
+    shared_scene: StackScene | None = None
+    payload_json = ""
+    if data.kind == "base":
+        if data.length is None or data.width is None or data.height is None or data.color is None:
+            raise ValueError("\u57fa\u7840\u6784\u4ef6\u5171\u4eab\u7f3a\u5c11\u5c3a\u5bf8\u6216\u989c\u8272")
+        length = data.length
+        width = data.width
+        height = data.height
+        color = data.color
+        shape_type = data.shapeType
+        notes = data.notes
+    elif data.kind == "composite":
+        if data.compositeStructure is None:
+            raise ValueError("\u7ec4\u5408\u7ed3\u6784\u5171\u4eab\u7f3a\u5c11\u6570\u636e")
+        shared_bases = [
+            base.model_copy(update={"sortOrder": 0}) for base in data.baseStructures
+        ]
+        normalized_composite = data.compositeStructure.model_copy(
+            update={
+                "name": data.name,
+                "description": data.notes.strip() or data.compositeStructure.description,
+                "sortOrder": 0,
+            }
+        )
+        length, width, height, color = _shared_composite_summary(
+            normalized_composite,
+            shared_bases,
+        )
+        shape_type = "box"
+        notes = normalized_composite.description
+        payload_json = json.dumps(
+            {
+                "baseStructures": [
+                    base.model_dump(mode="json") for base in shared_bases
+                ],
+                "compositeStructure": normalized_composite.model_dump(mode="json"),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    else:
+        if data.stackScene is None:
+            raise ValueError("\u5806\u53e0\u5171\u4eab\u7f3a\u5c11\u6570\u636e")
+        shared_bases = [
+            base.model_copy(update={"sortOrder": 0}) for base in data.baseStructures
+        ]
+        normalized_composites = [
+            composite.model_copy(update={"sortOrder": 0})
+            for composite in data.compositeStructures
+        ]
+        shared_scene = data.stackScene.model_copy(
+            update={
+                "name": data.stackScene.name or data.name,
+                "items": [
+                    item.model_copy(update={"stackOrder": index})
+                    for index, item in enumerate(data.stackScene.items)
+                ],
+            }
+        )
+        length, width, height, color = _shared_stack_summary(
+            shared_scene,
+            shared_bases,
+            normalized_composites,
+        )
+        shape_type = "box"
+        notes = data.notes
+        payload_json = json.dumps(
+            {
+                "baseStructures": [
+                    base.model_dump(mode="json") for base in shared_bases
+                ],
+                "compositeStructures": [
+                    composite.model_dump(mode="json")
+                    for composite in normalized_composites
+                ],
+                "stackScene": shared_scene.model_dump(mode="json"),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
     now = utc_now()
     with closing(connect()) as conn, conn:
         existing = conn.execute(
-            "SELECT id, owner_key, owner_name FROM shared_components WHERE name = ? COLLATE NOCASE",
+            "SELECT id, owner_key, owner_name, kind FROM shared_components WHERE name = ? COLLATE NOCASE",
             (data.name,),
         ).fetchone()
-        if existing and existing["owner_key"] and existing["owner_key"] != owner_key:
+        if existing and existing["owner_key"] and existing["owner_key"] != username:
             raise PermissionError("\u53ea\u6709\u4e0a\u4f20\u8005\u53ef\u4ee5\u4fee\u6539\u8fd9\u4e2a\u5171\u4eab\u6784\u4ef6")
+        if existing and (existing["kind"] or "base") != data.kind:
+            raise ValueError("\u540c\u540d\u5171\u4eab\u6761\u76ee\u5df2\u5b58\u5728\uff0c\u4e14\u7c7b\u578b\u4e0d\u540c")
         component_id = existing["id"] if existing else new_record_id("shared")
-        display_name = owner_name.strip() or data.ownerName.strip() or (
-            existing["owner_name"] if existing else ""
-        ) or "\u533f\u540d\u7528\u6237"
         conn.execute(
             """
             INSERT INTO shared_components
-                (id, name, owner_key, owner_name, length, width, height, color, shape_type, notes, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, owner_key, owner_name, kind, payload_json, length, width,
+                 height, color, shape_type, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 owner_key = excluded.owner_key,
                 owner_name = excluded.owner_name,
+                kind = excluded.kind,
+                payload_json = excluded.payload_json,
                 length = excluded.length,
                 width = excluded.width,
                 height = excluded.height,
@@ -631,35 +1106,31 @@ def upsert_shared_component(
             (
                 component_id,
                 data.name,
-                owner_key,
-                display_name,
-                data.length,
-                data.width,
-                data.height,
-                data.color,
-                data.shapeType,
-                data.notes,
+                username,
+                username,
+                data.kind,
+                payload_json,
+                length,
+                width,
+                height,
+                color,
+                shape_type,
+                notes,
                 now,
             ),
         )
-    return SharedComponent(
-        id=component_id,
-        name=data.name,
-        ownerName=display_name,
-        editable=True,
-        length=data.length,
-        width=data.width,
-        height=data.height,
-        color=data.color,
-        shapeType=data.shapeType,
-        notes=data.notes,
-        updatedAt=now,
-    )
+        row = conn.execute(
+            "SELECT * FROM shared_components WHERE id = ?",
+            (component_id,),
+        ).fetchone()
+    if row is None:
+        raise LookupError("\u5171\u4eab\u6784\u4ef6\u5199\u5165\u540e\u65e0\u6cd5\u8bfb\u53d6")
+    return _shared_component_from_row(row, username)
 
 
-def delete_shared_component(component_id: str, owner_key: str = "") -> None:
-    owner_key = (owner_key or "").strip()
-    if not owner_key:
+def delete_shared_component(component_id: str, username: str = "") -> None:
+    username = (username or "").strip()
+    if not username:
         raise ValueError("\u7f3a\u5c11\u4e0a\u4f20\u8005\u6807\u8bc6\uff0c\u65e0\u6cd5\u4fee\u6539\u5171\u4eab\u5e93")
     with closing(connect()) as conn, conn:
         existing = conn.execute(
@@ -668,6 +1139,6 @@ def delete_shared_component(component_id: str, owner_key: str = "") -> None:
         ).fetchone()
         if existing is None:
             raise LookupError("\u5171\u4eab\u6784\u4ef6\u4e0d\u5b58\u5728")
-        if existing["owner_key"] and existing["owner_key"] != owner_key:
+        if existing["owner_key"] and existing["owner_key"] != username:
             raise PermissionError("\u53ea\u6709\u4e0a\u4f20\u8005\u53ef\u4ee5\u5220\u9664\u8fd9\u4e2a\u5171\u4eab\u6784\u4ef6")
         conn.execute("DELETE FROM shared_components WHERE id = ?", (component_id,))

@@ -1,39 +1,4 @@
 const API = '/api';
-const SHARED_OWNER_KEY_STORAGE = 'structz-owner-key';
-const SHARED_OWNER_NAME_STORAGE = 'structz-owner-name';
-
-
-function ensureSharedOwnerKey() {
-  let key = localStorage.getItem(SHARED_OWNER_KEY_STORAGE);
-  if (!key) {
-    key = (globalThis.crypto && globalThis.crypto.randomUUID)
-      ? globalThis.crypto.randomUUID()
-      : 'owner-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-    localStorage.setItem(SHARED_OWNER_KEY_STORAGE, key);
-  }
-  return key;
-}
-
-
-export function getSharedIdentity() {
-  return {
-    key: ensureSharedOwnerKey(),
-    name: localStorage.getItem(SHARED_OWNER_NAME_STORAGE) || '\u672c\u5730\u7528\u6237',
-  };
-}
-
-
-export function setSharedOwnerName(name) {
-  const value = String(name || '').trim().slice(0, 80);
-  if (!value) return getSharedIdentity();
-  localStorage.setItem(SHARED_OWNER_NAME_STORAGE, value);
-  return getSharedIdentity();
-}
-
-
-function sharedHeaders() {
-  return { 'X-Structz-Owner-Key': ensureSharedOwnerKey() };
-}
 
 let statusHandler = () => {};
 let pendingSnapshot = null;
@@ -92,6 +57,11 @@ export async function fetchProjects() {
 }
 
 
+export async function fetchAuthStatus() {
+  return request('/auth/me');
+}
+
+
 export async function activateProject(projectId) {
   return request(`/projects/${encodeURIComponent(projectId)}/activate`, {
     method: 'POST',
@@ -103,7 +73,6 @@ export async function activateProject(projectId) {
 export async function deleteSharedComponent(componentId) {
   return request('/shared-components/' + encodeURIComponent(componentId), {
     method: 'DELETE',
-    headers: sharedHeaders(),
   });
 }
 
@@ -125,16 +94,14 @@ export async function duplicateProject(name) {
 
 
 export async function fetchSharedComponents() {
-  return request('/shared-components', { headers: sharedHeaders() });
+  return request('/shared-components');
 }
 
 
 export async function saveSharedComponent(component) {
-  const identity = getSharedIdentity();
   return request('/shared-components', {
     method: 'POST',
-    headers: sharedHeaders(),
-    body: JSON.stringify({ ...component, ownerName: identity.name }),
+    body: JSON.stringify(component),
   });
 }
 

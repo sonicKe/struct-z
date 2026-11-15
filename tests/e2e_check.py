@@ -40,17 +40,6 @@ def wait_until_ready(base_url: str, timeout: float = 20.0) -> None:
     raise RuntimeError("Test server did not become ready")
 
 
-def post_empty(base_url: str, endpoint: str) -> dict:
-    request = urllib.request.Request(
-        f"{base_url}{endpoint}",
-        data=b"{}",
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=10) as response:
-        return json.loads(response.read())
-
-
 def item_metric(page, item_id: str) -> dict:
     return page.evaluate(
         """
@@ -119,6 +108,7 @@ def main() -> None:
     base_url = f"http://127.0.0.1:{port}"
     env = os.environ.copy()
     env["STACKFORM_DB"] = str(temp_dir / "e2e.db")
+    env["STACKFORM_USERS_DIR"] = str(temp_dir / "users")
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     server = subprocess.Popen(
         [
@@ -140,7 +130,6 @@ def main() -> None:
 
     try:
         wait_until_ready(base_url)
-        post_empty(base_url, "/api/project/sample")
 
         with sync_playwright() as playwright:
             launch_options = {
@@ -165,7 +154,46 @@ def main() -> None:
             )
             page.on("pageerror", lambda error: errors.append(f"pageerror: {error}"))
 
-            page.goto(f"{base_url}/?debug=1", wait_until="networkidle")
+            page.goto(f"{base_url}/structz", wait_until="networkidle")
+            assert page.url == f"{base_url}/?next=%2Fstructz", page.url
+            assert page.locator(".tool-card").count() == 4
+            assert page.locator(".tool-card.is-ready").count() == 1
+            assert page.locator(".tool-card.is-wip").count() == 3
+            assert page.locator("#tool-structz").get_attribute("href") == "/structz"
+            assert page.locator("#tools-section").is_hidden()
+            assert page.locator("#login-form").is_visible()
+            page.screenshot(path=str(ARTIFACTS / "e2e-home.png"))
+
+            page.fill("#login-username", "A00000000")
+            page.fill("#login-password", "000000")
+            page.click('#login-form button[type="submit"]')
+            page.wait_for_url(f"{base_url}/structz", timeout=15000)
+            page.wait_for_load_state("networkidle")
+            assert "3D堆叠" in page.title()
+            assert "构栈" not in page.title()
+
+            page.goto(f"{base_url}/", wait_until="networkidle")
+            page.locator("#member-panel").wait_for(state="visible")
+            assert "A00000000" in page.locator("#header-user").inner_text()
+            assert page.locator("#admin-panel-btn").is_visible()
+            assert page.locator("#tools-section").is_visible()
+            assert page.locator(".tool-card").first.is_visible()
+            icon_box = page.locator(".tool-card.is-ready .tool-icon").bounding_box()
+            assert icon_box and icon_box["width"] >= 70 and icon_box["height"] >= 70, icon_box
+            assert page.evaluate(
+                "() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"
+            ) == "#f3efe5"
+            page.screenshot(path=str(ARTIFACTS / "e2e-home-member.png"))
+
+            page.click("#admin-panel-btn")
+            page.wait_for_selector("#admin-modal .user-row", timeout=5000)
+            assert "A00000000" in page.locator("#user-list").inner_text()
+            page.keyboard.press("Escape")
+            assert page.locator("#admin-modal").is_hidden()
+
+            sample = context.request.post(f"{base_url}/api/project/sample", data={})
+            assert sample.ok, sample.text()
+            page.goto(f"{base_url}/structz?debug=1", wait_until="networkidle")
             page.wait_for_selector(".stack-row", timeout=15000)
             page.wait_for_timeout(900)
 
@@ -971,6 +999,7 @@ def main() -> None:
                       shadows: options.shadows,
                     };
                     const capture = originalCapture(options);
+                    call.clippedEdges = capture.clippedEdges;
                     call.shadowRestored = stage.renderer.shadowMap.enabled;
                     call.planeRestored = stage.shadowPlane?.visible;
                     window.__pptxCaptureCalls.push(call);
@@ -1005,6 +1034,8 @@ def main() -> None:
             assert all(call["shadows"] is False for call in pptx_capture_calls if call["view"] == "top")
             assert all(call["shadows"] is True for call in pptx_capture_calls if call["view"] != "top")
             assert all(call["shadowRestored"] is True for call in pptx_capture_calls)
+            for call in pptx_capture_calls[4:6]:
+                assert call["clippedEdges"] and not any(call["clippedEdges"].values()), call
             assert pptx_path.read_bytes().startswith(b"PK"), "PPTX export is not an Office archive"
             with zipfile.ZipFile(pptx_path) as archive:
                 slide_names = sorted(
@@ -1286,8 +1317,23 @@ def main() -> None:
             )
             page.click("#shared-library-btn")
             page.wait_for_selector(".shared-modal", timeout=10000)
-            page.locator("[data-shared-save]").click()
+            shared_modal_text = page.locator(".shared-modal").inner_text()
+            assert "存入共享库" in shared_modal_text, shared_modal_text
+            assert "从共享库取用" in shared_modal_text, shared_modal_text
+            assert "上传当前" in shared_modal_text, shared_modal_text
+            assert page.locator("#shared-library-btn").is_visible()
+            assert page.locator("#base-shared-btn").is_visible()
+            assert page.locator("#shared-composite-btn").is_visible()
+            assert page.locator("#stack-shared-btn").is_visible()
+            assert page.locator("#shared-library-count").inner_text() == str(
+                page.evaluate("() => window.__STRUCTZ__.app.sharedComponents.length")
+            )
+            shared_account_text = page.locator("[data-shared-account]").inner_text()
+            assert "A00000000" in shared_account_text, shared_account_text
+            assert page.locator("[data-shared-owner-name]").count() == 0
+            page.locator("[data-shared-save-base]").click()
             page.wait_for_selector(".shared-item", timeout=10000)
+            assert page.locator("[data-shared-save-base]").inner_text() == "更新共享条目"
             assert shared_base_name in page.locator("#shared-list").inner_text()
             shared_owner_state = page.evaluate(
                 """
@@ -1304,8 +1350,97 @@ def main() -> None:
                 shared_base_name,
             )
             assert shared_owner_state["editable"] is True, shared_owner_state
+            assert shared_owner_state["ownerName"] == "A00000000", shared_owner_state
             assert shared_owner_state["ownedRows"] >= 1, shared_owner_state
-            assert "\u6211\u7684" in shared_owner_state["ownedTags"], shared_owner_state
+            assert any(
+                "A00000000" in tag and "\u6211\u7684" in tag
+                for tag in shared_owner_state["ownedTags"]
+            ), shared_owner_state
+
+            shared_composite_source = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const composite = app.snapshot.compositeStructures.find(
+                    (item) => item.id === app.ui.compositeId,
+                  );
+                  return composite ? {
+                    name: composite.name,
+                    instances: composite.instances.length,
+                    dependencies: new Set(
+                      composite.instances.map((instance) => instance.baseStructureId),
+                    ).size,
+                  } : null;
+                }
+                """
+            )
+            assert shared_composite_source and shared_composite_source["instances"] >= 1, (
+                shared_composite_source
+            )
+            page.locator("[data-shared-save-composite]").click()
+            page.wait_for_function(
+                "(name) => window.__STRUCTZ__.app.sharedComponents.some("
+                "  (item) => item.kind === 'composite' && item.name === name"
+                ")",
+                arg=shared_composite_source["name"],
+                timeout=15000,
+            )
+            shared_composite_state = page.evaluate(
+                """
+                (name) => {
+                  const component = window.__STRUCTZ__.app.sharedComponents.find(
+                    (item) => item.kind === 'composite' && item.name === name,
+                  );
+                  return {
+                    kind: component?.kind,
+                    ownerName: component?.ownerName,
+                    instances: component?.compositeStructure?.instances?.length,
+                    bases: component?.baseStructures?.length,
+                    listText: document.getElementById('shared-list')?.innerText || '',
+                  };
+                }
+                """,
+                shared_composite_source["name"],
+            )
+            assert shared_composite_state["kind"] == "composite", shared_composite_state
+            assert shared_composite_state["ownerName"] == "A00000000", shared_composite_state
+            assert shared_composite_state["instances"] == shared_composite_source["instances"]
+            assert "\u7ec4\u5408" in shared_composite_state["listText"], shared_composite_state
+            assert page.locator("[data-shared-save-composite]").inner_text() == "更新共享条目"
+            assert page.locator("[data-download-shared]").first.inner_text().strip() == "下载"
+
+            page.locator('[data-shared-filter="base"]').click()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('.shared-item')]"
+                ".every((row) => row.dataset.sharedKind === 'base')"
+            )
+            page.locator('[data-shared-filter="composite"]').click()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('.shared-item')]"
+                ".every((row) => row.dataset.sharedKind === 'composite')"
+            )
+            page.locator('[data-shared-filter="all"]').click()
+            page.wait_for_selector('.shared-item[data-shared-kind="base"]')
+            page.wait_for_selector('.shared-item[data-shared-kind="composite"]')
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(ARTIFACTS / "e2e-shared-modal.png"))
+
+            shared_composite_export_path = temp_dir / "e2e-shared-composite.json"
+            shared_composite_row = page.locator(
+                '.shared-item[data-shared-kind="composite"]'
+            ).filter(has_text=shared_composite_source["name"]).first
+            with page.expect_download(timeout=15000) as download_info:
+                shared_composite_row.locator("[data-download-shared]").click()
+            download_info.value.save_as(str(shared_composite_export_path))
+            shared_composite_export = json.loads(
+                shared_composite_export_path.read_text(encoding="utf-8")
+            )
+            assert shared_composite_export["format"] == "structz-composite-bundle"
+            assert (
+                shared_composite_export["compositeStructures"][0]["name"]
+                == shared_composite_source["name"]
+            )
+            assert len(shared_composite_export["baseStructures"]) >= 1
             page.locator("[data-shared-close]").click()
 
             page.click("#new-project-btn")
@@ -1343,10 +1478,22 @@ def main() -> None:
                 "() => window.__STRUCTZ__.stages.base.content.children[0].children.find((child) => child.isMesh).geometry.type"
             ) == "SphereGeometry", "sphere creation entry did not render a sphere"
 
-            page.click("#shared-library-btn")
+            page.click("#base-shared-btn")
+            page.wait_for_selector(".shared-action-modal", timeout=10000)
+            base_action_text = page.locator(".shared-action-modal").inner_text()
+            assert "上传当前构件" in base_action_text, base_action_text
+            assert "使用共享构件" in base_action_text, base_action_text
+            page.locator('.shared-action-modal [data-shared-choice="use"]').click()
             page.wait_for_selector(".shared-item", timeout=10000)
+            assert page.locator('[data-shared-filter="base"]').get_attribute("aria-selected") == "true"
+            assert page.locator(".shared-item").evaluate_all(
+                "rows => rows.every((row) => row.dataset.sharedKind === 'base')"
+            )
             assert shared_base_name in page.locator("#shared-list").inner_text()
-            page.locator("[data-add-shared]").first.click()
+            shared_base_row = page.locator(
+                '.shared-item[data-shared-kind="base"]'
+            ).filter(has_text=shared_base_name).first
+            shared_base_row.locator("[data-add-shared]").click()
             page.wait_for_function(
                 "() => window.__STRUCTZ__.app.snapshot.baseStructures.length === 3"
             )
@@ -1363,6 +1510,180 @@ def main() -> None:
             assert shared_copy["id"] != shared_source["id"], "shared component was not copied into the project"
             for field in ("shapeType", "length", "width", "height"):
                 assert shared_copy[field] == shared_source[field], (field, shared_copy, shared_source)
+
+            page.click("#shared-composite-btn")
+            page.wait_for_selector(".shared-action-modal", timeout=10000)
+            composite_action_text = page.locator(".shared-action-modal").inner_text()
+            assert "上传当前组合" in composite_action_text, composite_action_text
+            assert "使用共享组件" in composite_action_text, composite_action_text
+            page.locator('.shared-action-modal [data-shared-choice="use"]').click()
+            page.wait_for_selector(".shared-item", timeout=10000)
+            assert page.locator('[data-shared-filter="composite"]').get_attribute("aria-selected") == "true"
+            assert page.locator(".shared-item").evaluate_all(
+                "rows => rows.every((row) => row.dataset.sharedKind === 'composite')"
+            )
+            composite_count_before = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures.length"
+            )
+            shared_composite_row = page.locator(
+                '.shared-item[data-shared-kind="composite"]'
+            ).filter(has_text=shared_composite_source["name"]).first
+            shared_composite_row.locator("[data-add-shared]").click()
+            page.wait_for_function(
+                "(count) => window.__STRUCTZ__.app.snapshot.compositeStructures.length > count",
+                arg=composite_count_before,
+            )
+            page.wait_for_timeout(450)
+            shared_composite_copy = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const composite = app.snapshot.compositeStructures.find(
+                    (item) => item.id === app.ui.compositeId,
+                  );
+                  const baseIds = new Set(app.snapshot.baseStructures.map((item) => item.id));
+                  return {
+                    id: composite?.id,
+                    name: composite?.name,
+                    instances: composite?.instances.length,
+                    dependenciesValid: composite?.instances.every(
+                      (instance) => baseIds.has(instance.baseStructureId),
+                    ),
+                    bases: app.snapshot.baseStructures.length,
+                  };
+                }
+                """
+            )
+            assert shared_composite_copy["id"], shared_composite_copy
+            assert shared_composite_copy["name"] == shared_composite_source["name"], (
+                shared_composite_copy
+            )
+            assert shared_composite_copy["instances"] == shared_composite_source["instances"]
+            assert shared_composite_copy["dependenciesValid"] is True, shared_composite_copy
+            assert shared_composite_copy["bases"] > 3, shared_composite_copy
+
+            stack_composite_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures[0]?.id"
+            )
+            assert stack_composite_id, "no composite available for stack sharing"
+            page.locator("#stack-source-select").select_option(stack_composite_id)
+            page.click("#add-stack-item-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.length === 1"
+            )
+            stack_ids_before_upload = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.map((item) => item.id)"
+            )
+
+            page.click("#stack-shared-btn")
+            page.wait_for_selector(".shared-action-modal", timeout=10000)
+            stack_action_text = page.locator(".shared-action-modal").inner_text()
+            assert "上传当前堆叠" in stack_action_text, stack_action_text
+            assert "使用共享堆叠" in stack_action_text, stack_action_text
+            page.locator('.shared-action-modal [data-shared-choice="upload"]').click()
+            page.wait_for_selector(".shared-modal", timeout=10000)
+            assert page.locator('[data-shared-filter="stack"]').get_attribute("aria-selected") == "true"
+            assert page.locator('[data-shared-upload-kind="stack"]').evaluate(
+                "card => card.classList.contains('is-focused')"
+            )
+            shared_stack_name = "E2E共享堆叠"
+            page.locator("[data-shared-stack-name]").fill(shared_stack_name)
+            page.locator("[data-shared-save-stack]").click()
+            page.wait_for_function(
+                "(name) => window.__STRUCTZ__.app.sharedComponents.some("
+                "  (item) => item.kind === 'stack' && item.name === name"
+                ")",
+                arg=shared_stack_name,
+                timeout=15000,
+            )
+            shared_stack_state = page.evaluate(
+                """
+                (name) => {
+                  const component = window.__STRUCTZ__.app.sharedComponents.find(
+                    (item) => item.kind === 'stack' && item.name === name,
+                  );
+                  return {
+                    items: component?.stackScene?.items?.length,
+                    composites: component?.compositeStructures?.length,
+                    bases: component?.baseStructures?.length,
+                    itemSourcesValid: component?.stackScene?.items?.every((item) => (
+                      item.sourceType === 'base'
+                        ? component.baseStructures.some((base) => base.id === item.sourceId)
+                        : component.compositeStructures.some((composite) => composite.id === item.sourceId)
+                    )),
+                  };
+                }
+                """,
+                shared_stack_name,
+            )
+            assert shared_stack_state["items"] == 1, shared_stack_state
+            assert shared_stack_state["composites"] >= 1, shared_stack_state
+            assert shared_stack_state["bases"] >= 1, shared_stack_state
+            assert shared_stack_state["itemSourcesValid"] is True, shared_stack_state
+            assert page.locator("[data-shared-save-stack]").inner_text() == "更新共享条目"
+            assert page.locator(".shared-item").evaluate_all(
+                "rows => rows.every((row) => row.dataset.sharedKind === 'stack')"
+            )
+
+            shared_stack_export_path = temp_dir / "e2e-shared-stack.json"
+            shared_stack_row = page.locator(
+                '.shared-item[data-shared-kind="stack"]'
+            ).filter(has_text=shared_stack_name).first
+            with page.expect_download(timeout=15000) as download_info:
+                shared_stack_row.locator("[data-download-shared]").click()
+            download_info.value.save_as(str(shared_stack_export_path))
+            shared_stack_export = json.loads(
+                shared_stack_export_path.read_text(encoding="utf-8")
+            )
+            assert shared_stack_export["format"] == "structz-stack-bundle"
+            assert shared_stack_export["stackScene"]["items"][0]["sourceType"] == "composite"
+            assert len(shared_stack_export["compositeStructures"]) >= 1
+            page.locator("[data-shared-close]").click()
+            page.wait_for_timeout(300)
+
+            page.click("#stack-shared-btn")
+            page.wait_for_selector(".shared-action-modal", timeout=10000)
+            page.locator('.shared-action-modal [data-shared-choice="use"]').click()
+            page.wait_for_selector(".shared-modal", timeout=10000)
+            assert page.locator('[data-shared-filter="stack"]').get_attribute("aria-selected") == "true"
+            stack_count_before_use = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.length"
+            )
+            shared_stack_row = page.locator(
+                '.shared-item[data-shared-kind="stack"]'
+            ).filter(has_text=shared_stack_name).first
+            shared_stack_row.locator("[data-add-shared]").click()
+            page.wait_for_function(
+                "(count) => window.__STRUCTZ__.app.snapshot.stackScene.items.length > count",
+                arg=stack_count_before_use,
+                timeout=10000,
+            )
+            page.wait_for_timeout(450)
+            shared_stack_copy = page.evaluate(
+                """
+                (beforeIds) => {
+                  const snapshot = window.__STRUCTZ__.app.snapshot;
+                  const baseIds = new Set(snapshot.baseStructures.map((item) => item.id));
+                  const compositeIds = new Set(snapshot.compositeStructures.map((item) => item.id));
+                  const newItems = snapshot.stackScene.items.filter((item) => !beforeIds.includes(item.id));
+                  return {
+                    total: snapshot.stackScene.items.length,
+                    newIds: newItems.map((item) => item.id),
+                    sourcesValid: newItems.every((item) => (
+                      item.sourceType === 'base'
+                        ? baseIds.has(item.sourceId)
+                        : compositeIds.has(item.sourceId)
+                    )),
+                  };
+                }
+                """,
+                stack_ids_before_upload,
+            )
+            assert shared_stack_copy["total"] == stack_count_before_use + 1, shared_stack_copy
+            assert len(shared_stack_copy["newIds"]) == 1, shared_stack_copy
+            assert set(shared_stack_copy["newIds"]).isdisjoint(stack_ids_before_upload), shared_stack_copy
+            assert shared_stack_copy["sourcesValid"] is True, shared_stack_copy
+            page.screenshot(path=str(ARTIFACTS / "e2e-shared-stack.png"))
 
             new_project_base_ids = page.evaluate(
                 "() => window.__STRUCTZ__.app.snapshot.baseStructures.map((item) => item.id)"
@@ -1381,7 +1702,7 @@ def main() -> None:
             copied_project_base_ids = page.evaluate(
                 "() => window.__STRUCTZ__.app.snapshot.baseStructures.map((item) => item.id)"
             )
-            assert len(copied_project_base_ids) == 3
+            assert len(copied_project_base_ids) == len(new_project_base_ids)
             assert set(copied_project_base_ids).isdisjoint(new_project_base_ids), (
                 "save-as did not remap component IDs"
             )
@@ -1424,7 +1745,8 @@ def main() -> None:
         if errors:
             raise AssertionError("Browser errors:\n" + "\n".join(errors))
         print(
-            "E2E OK: zero-based stack naming, center/zero coordinates, base CSV and composite "
+            "E2E OK: home page with four tool entries, account login and auth redirect, "
+            "zero-based stack naming, center/zero coordinates, base CSV and composite "
             "JSON import, multi-select composite creation, composite rename, stack "
             "rename/hide/rotate/mirror, per-instance XY dimension toggles, adjustable "
             "dimension font, drag/Z edits, "
@@ -1433,8 +1755,9 @@ def main() -> None:
             "composite JSON bundle export/template, in-app help, "
             "top-view shadow-free six-view PPTX export, front/back/left/right/bottom "
             "dimension axes and drag planes, named colors, adjustable UI font, "
-            "shape creation entries, multi-project switching/save-as, shared components, "
-            "persistence"
+            "shape creation entries, multi-project switching/save-as, shared base and "
+            "composite components with dependency materialization, shared stacks with "
+            "three area-specific upload/use entries, append materialization, persistence"
         )
     except Exception:
         log_handle.flush()

@@ -77,50 +77,6 @@ class BaseStructure(BaseModel):
             raise ValueError(str(exc)) from exc
 
 
-class SharedComponentInput(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    name: str = Field(min_length=1, max_length=120)
-    ownerName: str = Field(default="", max_length=80)
-    @field_validator("ownerName")
-    @classmethod
-    def clean_owner_name(cls, value: str) -> str:
-        return value.strip()
-
-    length: float = Field(gt=0, le=1000)
-    width: float = Field(gt=0, le=1000)
-    height: float = Field(gt=0, le=1000)
-    color: str = Field(max_length=50)
-    shapeType: Literal["box", "sphere", "cylinder"] = "box"
-    notes: str = Field(default="", max_length=500)
-
-    @field_validator("name")
-    @classmethod
-    def clean_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("共享构件名称不能为空")
-        return value
-
-    @field_validator("color")
-    @classmethod
-    def normalize_color(cls, value: str) -> str:
-        try:
-            return normalize_color_value(value)
-        except ValueError as exc:
-            raise ValueError(str(exc)) from exc
-
-
-class SharedComponent(SharedComponentInput):
-    id: str = Field(min_length=1, max_length=120)
-    editable: bool = False
-    updatedAt: str | None = None
-
-
-class SharedComponentList(BaseModel):
-    components: list[SharedComponent] = Field(default_factory=list)
-
-
 class CompositeInstance(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -195,6 +151,132 @@ class StackScene(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError("堆叠场景内存在重复的实例 ID")
         return value
+
+
+class SharedComponentInput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    kind: Literal["base", "composite", "stack"] = "base"
+    name: str = Field(min_length=1, max_length=120)
+    length: float | None = Field(default=None, gt=0, le=1000)
+    width: float | None = Field(default=None, gt=0, le=1000)
+    height: float | None = Field(default=None, gt=0, le=1000)
+    color: str | None = Field(default=None, max_length=50)
+    shapeType: Literal["box", "sphere", "cylinder"] = "box"
+    notes: str = Field(default="", max_length=500)
+    baseStructures: list[BaseStructure] = Field(default_factory=list, max_length=1000)
+    compositeStructure: CompositeStructure | None = None
+    compositeStructures: list[CompositeStructure] = Field(
+        default_factory=list,
+        max_length=1000,
+    )
+    stackScene: StackScene | None = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("共享构件名称不能为空")
+        return value
+
+    @field_validator("color")
+    @classmethod
+    def normalize_color(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        try:
+            return normalize_color_value(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @model_validator(mode="after")
+    def validate_shared_payload(self) -> "SharedComponentInput":
+        if self.kind == "base":
+            missing = [
+                label
+                for label, value in (
+                    ("length", self.length),
+                    ("width", self.width),
+                    ("height", self.height),
+                    ("color", self.color),
+                )
+                if value is None
+            ]
+            if missing:
+                raise ValueError("基础构件共享缺少字段：" + ", ".join(missing))
+            self.baseStructures = []
+            self.compositeStructure = None
+            self.compositeStructures = []
+            self.stackScene = None
+            return self
+
+        if self.kind == "composite":
+            if self.compositeStructure is None:
+                raise ValueError("组合结构共享缺少 compositeStructure")
+            if not self.compositeStructure.instances:
+                raise ValueError("组合结构至少需要一个实例才能上传共享库")
+
+            base_ids = [base.id for base in self.baseStructures]
+            if len(base_ids) != len(set(base_ids)):
+                raise ValueError("共享组合的依赖基础构件存在重复 ID")
+            referenced_ids = {
+                instance.baseStructureId
+                for instance in self.compositeStructure.instances
+            }
+            missing_ids = sorted(referenced_ids - set(base_ids))
+            if missing_ids:
+                raise ValueError("共享组合缺少依赖基础构件：" + ", ".join(missing_ids))
+            self.compositeStructures = []
+            self.stackScene = None
+            return self
+
+        if self.stackScene is None:
+            raise ValueError("堆叠共享缺少 stackScene")
+        if not self.stackScene.items:
+            raise ValueError("堆叠场至少需要一个实例才能上传共享库")
+        self.compositeStructure = None
+
+        base_ids = [base.id for base in self.baseStructures]
+        if len(base_ids) != len(set(base_ids)):
+            raise ValueError("共享堆叠的依赖基础构件存在重复 ID")
+        composite_ids = [item.id for item in self.compositeStructures]
+        if len(composite_ids) != len(set(composite_ids)):
+            raise ValueError("共享堆叠的依赖组合结构存在重复 ID")
+        instance_ids = [
+            instance.id
+            for composite in self.compositeStructures
+            for instance in composite.instances
+        ]
+        if len(instance_ids) != len(set(instance_ids)):
+            raise ValueError("共享堆叠的依赖组合实例存在重复 ID")
+
+        base_id_set = set(base_ids)
+        for composite in self.compositeStructures:
+            for instance in composite.instances:
+                if instance.baseStructureId not in base_id_set:
+                    raise ValueError(
+                        f"共享堆叠缺少组合依赖基础构件：{instance.baseStructureId}"
+                    )
+
+        composite_id_set = set(composite_ids)
+        for item in self.stackScene.items:
+            if item.sourceType == "base" and item.sourceId not in base_id_set:
+                raise ValueError(f"共享堆叠引用了不存在的基础构件：{item.sourceId}")
+            if item.sourceType == "composite" and item.sourceId not in composite_id_set:
+                raise ValueError(f"共享堆叠引用了不存在的组合结构：{item.sourceId}")
+        return self
+
+
+class SharedComponent(SharedComponentInput):
+    id: str = Field(min_length=1, max_length=120)
+    ownerName: str = Field(default="", max_length=80)
+    editable: bool = False
+    updatedAt: str | None = None
+
+
+class SharedComponentList(BaseModel):
+    components: list[SharedComponent] = Field(default_factory=list)
 
 
 class ProjectSnapshot(BaseModel):

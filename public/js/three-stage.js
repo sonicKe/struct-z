@@ -664,6 +664,7 @@ export class ThreeStage {
       const distance = (radius / Math.sin(fov / 2)) * 1.13;
       const target = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ || 1);
       const direction = new THREE.Vector3(1.08, -1.34, 0.86).normalize();
+      this.controls.maxDistance = Math.max(this.controls.maxDistance || 100, distance * 1.3);
       this.perspectiveCamera.position.copy(target).addScaledVector(direction, distance);
       this.controls.target.copy(target);
       this.controls.update();
@@ -779,14 +780,26 @@ export class ThreeStage {
   }
 
 
-  setObliqueView(azimuthDegrees = 45, elevationDegrees = 45) {
+  setObliqueView(azimuthDegrees = 45, elevationDegrees = 45, options = {}) {
     this.view = 'perspective';
     this.activeCamera = this.perspectiveCamera;
     this.controls.enabled = this.orbitEnabled;
-    const bounds = this.bounds || defaultBounds();
-    const radius = Math.max(bounds.width, bounds.depth, bounds.height, 2.4) / 2;
+    const bounds = this.fitBounds();
+    const radius = Math.max(
+      Math.hypot(bounds.width, bounds.depth, bounds.height) / 2,
+      1.2,
+    );
     const fov = (this.perspectiveCamera.fov * Math.PI) / 180;
-    const distance = (radius / Math.sin(fov / 2)) * 1.17;
+    const aspect = Math.max(
+      0.1,
+      Number(options.aspect) || this.perspectiveCamera.aspect || 1,
+    );
+    const horizontalFov = 2 * Math.atan(Math.tan(fov / 2) * aspect);
+    const limitingFov = Math.min(fov, horizontalFov);
+    const paddingScale = Number.isFinite(Number(options.framePadding))
+      ? clamp(Number(options.framePadding), 1, 3)
+      : 1.12;
+    const distance = (radius / Math.max(Math.sin(limitingFov / 2), 0.02)) * paddingScale;
     const azimuth = (azimuthDegrees * Math.PI) / 180;
     const elevation = (elevationDegrees * Math.PI) / 180;
     const direction = new THREE.Vector3(
@@ -794,7 +807,12 @@ export class ThreeStage {
       -Math.cos(azimuth) * Math.cos(elevation),
       Math.sin(elevation),
     ).normalize();
-    const target = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ || 1);
+    const target = new THREE.Vector3(
+      bounds.centerX,
+      bounds.centerY,
+      Number.isFinite(bounds.centerZ) ? bounds.centerZ : 0,
+    );
+    this.controls.maxDistance = Math.max(this.controls.maxDistance || 100, distance * 1.3);
     this.perspectiveCamera.position.copy(target).addScaledVector(direction, distance);
     this.controls.target.copy(target);
     this.controls.update();
@@ -805,6 +823,7 @@ export class ThreeStage {
   capturePose() {
     return {
       view: this.view,
+      maxDistance: this.controls.maxDistance,
       perspective: {
         position: this.perspectiveCamera.position.clone(),
         aspect: this.perspectiveCamera.aspect,
@@ -832,6 +851,9 @@ export class ThreeStage {
     this.perspectiveCamera.aspect = pose.perspective.aspect;
     this.perspectiveCamera.updateProjectionMatrix();
     this.controls.target.copy(pose.target);
+    if (Number.isFinite(pose.maxDistance)) {
+      this.controls.maxDistance = pose.maxDistance;
+    }
     this.controls.update();
 
     const ortho = pose.orthographic;
@@ -907,6 +929,14 @@ export class ThreeStage {
               - Math.max(0, opaqueBounds.y - padding),
           }
         : { x: 0, y: 0, width: targetWidth, height: targetHeight };
+      const clippedEdges = opaqueBounds
+        ? {
+            left: opaqueBounds.x <= 0,
+            right: opaqueBounds.x + opaqueBounds.width >= targetWidth,
+            top: opaqueBounds.y <= 0,
+            bottom: opaqueBounds.y + opaqueBounds.height >= targetHeight,
+          }
+        : { left: false, right: false, top: false, bottom: false };
 
       const output = document.createElement('canvas');
       output.width = crop.width;
@@ -942,6 +972,7 @@ export class ThreeStage {
         dataUrl: output.toDataURL('image/jpeg', 0.94),
         width: output.width,
         height: output.height,
+        clippedEdges,
       };
     } finally {
       this.selectionHelper.visible = selectionVisible;

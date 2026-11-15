@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#111714" />
+    <title>芯片开发的小工具 / Silicon Desk V2.0.0</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/home.css" />
+  </head>
+  <body>
+    <div class="grid-backdrop" aria-hidden="true"></div>
+    <div class="glow glow-a" aria-hidden="true"></div>
+    <div class="glow glow-b" aria-hidden="true"></div>
+
+    <div class="page-shell">
+      <header class="site-header">
+        <a class="brand" href="/" aria-label="返回主页">
+          <span class="brand-chip" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="brand-copy">
+            <strong>SILICON DESK</strong>
+            <span>芯片开发的小工具</span>
+          </span>
+          <span class="version-pill">V2.0.0</span>
+        </a>
+        <div class="header-actions">
+          <span id="header-user" class="header-user" hidden></span>
+          <button id="admin-panel-btn" class="btn btn-quiet" type="button" hidden>账号管理</button>
+          <button id="change-password-btn" class="btn btn-quiet" type="button" hidden>修改密码</button>
+          <button id="logout-btn" class="btn btn-outline" type="button" hidden>退出</button>
+        </div>
+      </header>
+
+      <main>
+        <section class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span></span> SILICON DESK</div>
+            <h1>芯片开发的小工具</h1>
+            <p class="hero-lead">结构堆叠、布局、功耗与性能工具的本地入口。</p>
+          </div>
+
+          <aside class="session-card" aria-label="账号">
+            <div id="guest-panel">
+              <div class="card-kicker">ACCOUNT ACCESS</div>
+              <h2>登录工作台</h2>
+              <p>使用管理员分配的账号进入工具。账号由 1 位字母和 8 位数字组成。</p>
+              <form id="login-form" novalidate>
+                <label class="field">
+                  <span>账号</span>
+                  <input id="login-username" name="username" autocomplete="username" maxlength="9" placeholder="A12345678" spellcheck="false" />
+                </label>
+                <label class="field">
+                  <span>密码</span>
+                  <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="128" placeholder="默认密码为账号后 6 位" />
+                </label>
+                <p id="login-error" class="form-error" role="alert" hidden></p>
+                <button class="btn btn-primary btn-block" type="submit">进入工作台</button>
+              </form>
+              <div class="bootstrap-hint">
+                <span>首次使用管理员</span>
+                <code>A00000000</code>
+                <span>/</span>
+                <code>000000</code>
+              </div>
+            </div>
+
+            <div id="member-panel" hidden>
+              <div class="card-kicker">SESSION ACTIVE</div>
+              <h2>欢迎回来</h2>
+              <div class="member-identity">
+                <span id="member-avatar" class="member-avatar">A</span>
+                <div>
+                  <strong id="member-name">A00000000</strong>
+                  <span id="member-role">管理员</span>
+                </div>
+              </div>
+              <p id="member-note" class="member-note">账号已登录，可以进入已开放的工具。</p>
+              <a class="btn btn-primary btn-block" href="/structz">打开 3D 堆叠</a>
+              <div class="member-actions">
+                <button id="member-password-btn" class="btn btn-quiet" type="button">修改密码</button>
+                <button id="member-admin-btn" class="btn btn-quiet" type="button" hidden>账号管理</button>
+              </div>
+            </div>
+          </aside>
+        </section>
+
+        <section id="tools-section" class="tools-section" aria-labelledby="tools-title" hidden>
+          <div class="section-heading">
+            <div>
+              <div class="eyebrow"><span></span> TOOL MODULES</div>
+              <h2 id="tools-title">选择一个工作台</h2>
+            </div>
+            <span class="section-note">当前开放 1 / 4</span>
+          </div>
+
+          <div class="tool-grid">
+            <a id="tool-structz" class="tool-card is-ready" href="/structz">
+              <div class="tool-topline">
+                <span class="tool-index">01</span>
+                <span class="tool-status is-online"><i></i>可用</span>
+              </div>
+              <div class="tool-icon icon-stack" aria-hidden="true">
+                <svg viewBox="0 0 64 64"><path d="m32 7 21 12v25L32 57 11 44V19z"/><path d="m11 19 21 12 21-12M32 31v26"/><path d="m21 14 21 12v25"/></svg>
+              </div>
+              <h3>3D 堆叠</h3>
+              <p>STRUCT.Z。定义基础构件、组合结构，并在多视角场景中完成空间堆叠与 PPTX 输出。</p>
+              <div class="tool-footer"><span>结构 / 坐标 / 视图</span><strong>进入工作台 <i>→</i></strong></div>
+            </a>
+
+            <article class="tool-card is-wip" data-tool="floorplan">
+              <div class="tool-topline">
+                <span class="tool-index">02</span>
+                <span class="tool-status"><i></i>开发中</span>
+              </div>
+              <div class="tool-icon icon-floor" aria-hidden="true">
+                <svg viewBox="0 0 64 64"><rect x="10" y="10" width="44" height="44" rx="2"/><path d="M10 30h20V10M30 30h24M30 30v24M48 10v20"/></svg>
+              </div>
+              <h3>Floorplan</h3>
+              <p>芯片布局与区域规划。用于整理模块边界、通道、面积和层级关系。</p>
+              <div class="tool-footer"><span>布局 / 面积 / 区域</span><strong>规划中</strong></div>
+            </article>
+
+            <article class="tool-card is-wip" data-tool="power">
+              <div class="tool-topline">
+                <span class="tool-index">03</span>
+                <span class="tool-status"><i></i>开发中</span>
+              </div>
+              <div class="tool-icon icon-power" aria-hidden="true">
+                <svg viewBox="0 0 64 64"><path d="M35 7 16 36h15l-3 21 20-31H33z"/></svg>
+              </div>
+              <h3>功耗</h3>
+              <p>面向早期方案的功耗估算、场景对比和热点分析，减少重复表格计算。</p>
+              <div class="tool-footer"><span>功率 / 场景 / 热点</span><strong>规划中</strong></div>
+            </article>
+
+            <article class="tool-card is-wip" data-tool="performance">
+              <div class="tool-topline">
+                <span class="tool-index">04</span>
+                <span class="tool-status"><i></i>开发中</span>
+              </div>
+              <div class="tool-icon icon-perf" aria-hidden="true">
+                <svg viewBox="0 0 64 64"><path d="M12 45a23 23 0 1 1 40 0"/><path d="m32 40 12-14"/><path d="M17 45h30"/><circle cx="32" cy="40" r="3"/></svg>
+              </div>
+              <h3>性能</h3>
+              <p>带宽、延迟与吞吐的快速建模。用于比较配置和定位系统瓶颈。</p>
+              <div class="tool-footer"><span>带宽 / 延迟 / 吞吐</span><strong>规划中</strong></div>
+            </article>
+          </div>
+        </section>
+
+      </main>
+
+      <footer class="site-footer">
+        <span>SILICON DESK · 芯片开发的小工具</span>
+        <span>V2.0.0</span>
+      </footer>
+    </div>
+
+    <div id="password-modal" class="modal-overlay" hidden>
+      <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="password-modal-title">
+        <button class="modal-close" type="button" data-close-modal aria-label="关闭">×</button>
+        <div class="card-kicker">ACCOUNT SECURITY</div>
+        <h2 id="password-modal-title">修改密码</h2>
+        <p class="modal-intro">新密码至少 6 位。修改后请使用新密码重新登录其他设备。</p>
+        <form id="change-password-form" novalidate>
+          <label class="field"><span>当前密码</span><input id="change-current" type="password" autocomplete="current-password" maxlength="128" /></label>
+          <label class="field"><span>新密码</span><input id="change-new" type="password" autocomplete="new-password" minlength="6" maxlength="128" /></label>
+          <label class="field"><span>确认新密码</span><input id="change-confirm" type="password" autocomplete="new-password" minlength="6" maxlength="128" /></label>
+          <p id="change-password-error" class="form-error" role="alert" hidden></p>
+          <button class="btn btn-primary btn-block" type="submit">保存新密码</button>
+        </form>
+      </section>
+    </div>
+
+    <div id="admin-modal" class="modal-overlay" hidden>
+      <section class="modal-card admin-modal-card" role="dialog" aria-modal="true" aria-labelledby="admin-modal-title">
+        <button class="modal-close" type="button" data-close-modal aria-label="关闭">×</button>
+        <div class="card-kicker">ADMIN CONSOLE</div>
+        <h2 id="admin-modal-title">账号管理</h2>
+        <p class="modal-intro">创建、重置或删除账号。新账号默认密码为账号后 6 位。</p>
+
+        <form id="create-user-form" class="create-user-form" novalidate>
+          <label class="field">
+            <span>新账号</span>
+            <input id="create-username" maxlength="9" placeholder="B12345678" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span>权限</span>
+            <select id="create-role"><option value="user">普通用户</option><option value="admin">管理员</option></select>
+          </label>
+          <button class="btn btn-primary" type="submit">创建账号</button>
+        </form>
+        <div id="account-secret" class="account-secret" hidden></div>
+
+        <div class="directory-heading">
+          <span>账号列表</span>
+          <button id="refresh-users-btn" class="text-action" type="button">刷新</button>
+        </div>
+        <div id="user-list" class="user-list"></div>
+      </section>
+    </div>
+
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+    <script type="module" src="/js/home.js"></script>
+  </body>
+</html>

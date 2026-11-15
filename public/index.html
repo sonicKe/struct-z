@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#ece8de" />
-    <title>构栈 / STRUCT.Z V1.1.0</title>
+    <title>3D堆叠 / STRUCT.Z V2.0.0</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
     <script type="importmap">
@@ -24,8 +24,8 @@
             <span></span><span></span><span></span>
           </div>
           <div class="brand-copy">
-            <strong>构栈</strong>
-            <span>STRUCT.Z · V1.1.0</span>
+            <strong>3D堆叠</strong>
+            <span>STRUCT.Z · V2.0.0</span>
           </div>
         </div>
 
@@ -39,6 +39,12 @@
         </div>
 
         <div class="header-actions">
+          <button id="shared-library-btn" class="btn btn-shared" type="button" title="浏览公共共享库中的基础构件、组合结构和堆叠">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 8.2 12.5 5.5M7.5 11.8l5 2.7M6 11.7a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 6.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 18.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z"/></svg>
+            <span>共享库</span>
+            <span id="shared-library-count" class="shared-header-count">0</span>
+          </button>
+          <a class="btn btn-ghost" href="/">主页</a>
           <button id="help-btn" class="btn btn-ghost" type="button">帮助</button>
           <button id="sample-btn" class="btn btn-ghost" type="button">示例</button>
           <button id="reset-btn" class="btn btn-ghost" type="button">清空</button>
@@ -79,9 +85,21 @@
             <div class="section-heading">
               <span>构件库</span>
               <span class="section-heading-actions">
-                <button id="shared-library-btn" class="text-action" type="button" title="打开共享构件库">共享库</button>
                 <span class="count-badge" id="base-count">0</span>
               </span>
+            </div>
+            <div class="area-shared-bar">
+              <span class="area-shared-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20"><path d="M7.5 8.2 12.5 5.5M7.5 11.8l5 2.7M6 11.7a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 6.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 18.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z"/></svg>
+              </span>
+              <span class="area-shared-copy">
+                <strong>共享基础构件</strong>
+                <small>上传当前构件，或从公共库取用</small>
+              </span>
+              <button id="base-shared-btn" class="btn area-shared-btn" type="button" title="上传当前基础构件，或使用共享基础构件">
+                共享
+                <span id="shared-base-count" class="shared-mini-count">0</span>
+              </button>
             </div>
             <div id="base-list" class="object-list"></div>
             <div id="base-inspector" class="inspector"></div>
@@ -147,6 +165,20 @@
               <span>组合名称</span>
               <input id="composite-name-input" class="input" maxlength="120" spellcheck="false" aria-label="组合结构名称" disabled />
             </label>
+
+            <div class="area-shared-bar">
+              <span class="area-shared-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20"><path d="M7.5 8.2 12.5 5.5M7.5 11.8l5 2.7M6 11.7a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 6.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 18.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z"/></svg>
+              </span>
+              <span class="area-shared-copy">
+                <strong>共享组合结构</strong>
+                <small>上传当前组件，或连同依赖一起取用</small>
+              </span>
+              <button id="shared-composite-btn" class="btn area-shared-btn" type="button" title="上传当前组合结构，或使用共享组合结构">
+                共享
+                <span id="shared-composite-count" class="shared-mini-count">0</span>
+              </button>
+            </div>
 
             <div class="composite-toolbar">
               <div class="add-instance-control">
@@ -245,6 +277,20 @@
               </label>
               <button id="fit-view-btn" class="btn btn-icon btn-soft" type="button" title="适配视图" aria-label="适配视图">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4"/></svg>
+              </button>
+            </div>
+
+            <div class="area-shared-bar stack-shared-bar">
+              <span class="area-shared-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20"><path d="M7.5 8.2 12.5 5.5M7.5 11.8l5 2.7M6 11.7a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 6.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 18.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z"/></svg>
+              </span>
+              <span class="area-shared-copy">
+                <strong>共享堆叠</strong>
+                <small>保存整个堆叠场，或把共享堆叠追加到当前项目</small>
+              </span>
+              <button id="stack-shared-btn" class="btn area-shared-btn" type="button" title="上传当前堆叠场，或使用共享堆叠">
+                共享
+                <span id="shared-stack-count" class="shared-mini-count">0</span>
               </button>
             </div>
 

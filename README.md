@@ -1,6 +1,6 @@
-# Silicon Desk / STRUCT.Z V2.0.0
+# Silicon Desk / STRUCT.Z V2.0.1
 
-> V2.0.0：账号首字母支持小写并保留用户输入的大小写；应用主题名称统一为“3D堆叠”；基础构件、组合结构和堆叠场均可直接进入共享库。
+> V2.0.1：新增完整的 Linux 生产部署指南，覆盖 systemd、Nginx、HTTPS、独立数据目录、数据迁移、备份、升级和验收；本版无运行时行为变更。
 
 Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提供 4 个入口：3D 堆叠、Floorplan、功耗和性能。其中 3D 堆叠即 STRUCT.Z，已经可用；其余 3 个模块标注为开发中。
 
@@ -55,7 +55,7 @@ Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提�
 
 ### 发布方式
 
-V2.0.0 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含本版主页和账号系统。
+V2.0.1 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含本版主页和账号系统。
 
 ### 源码运行
 
@@ -87,6 +87,8 @@ $env:STACKFORM_DB = "D:\path\to\your.db"
 ### Linux 服务器部署
 
 建议把可写数据放在源码目录之外，并为服务运行账号授予独占读写权限：
+
+完整生产部署（Ubuntu 24.04 / Debian 12、systemd、Nginx、HTTPS、数据迁移、备份与升级）请参阅 [DEPLOY_LINUX.md](DEPLOY_LINUX.md)。以下命令仅用于快速手工验证。
 
 ```bash
 sudo mkdir -p /var/lib/silicon-desk/users

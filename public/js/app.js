@@ -1,6 +1,7 @@
 import {
   activateProject,
   createProject,
+  deleteSharedComponent,
   downloadDatabase,
   downloadProjectExport,
   downloadStackViewsPptx,
@@ -9,11 +10,13 @@ import {
   fetchProjects,
   fetchSharedComponents,
   flushSave,
+  getSharedIdentity,
   importProject,
   loadSampleProject,
   queueSave,
   resetProject,
   saveSharedComponent,
+  setSharedOwnerName,
   setSaveStatusHandler,
 } from './api.js';
 import {
@@ -37,7 +40,7 @@ import {
   colorLabel,
   normalizeColor,
 } from './colors.js';
-import { parseBaseFile, parseCompositeFile, readFileAsText } from './importers.js';
+import { parseBaseFile, parseCompositeBundle, readFileAsText } from './importers.js';
 import { ThreeStage } from './three-stage.js';
 
 
@@ -76,6 +79,7 @@ const dom = {
   autoStackToggle: $('auto-stack-toggle'),
   stackDimensionsToggle: $('stack-dimensions-toggle'),
   dimensionFontScaleSelect: $('dimension-font-select'),
+  stackZScale: $('stack-z-scale'),
   uiFontScaleSelect: $('ui-font-scale-select'),
   stackGap: $('stack-gap'),
   stackBaseZ: $('stack-base-z'),
@@ -110,6 +114,7 @@ const app = {
     showDimensions: false,
     dimensionFontScale: 1,
     uiFontScale: 1.25,
+    stackZScale: 1,
   },
   stages: {},
   empty: {},
@@ -307,6 +312,31 @@ function syncDimensionToggles() {
 const DIMENSION_FONT_SCALES = [0.75, 1, 1.25, 1.5, 2];
 const UI_FONT_SCALES = [1, 1.15, 1.25, 1.4, 1.55, 1.7];
 const DEFAULT_UI_FONT_SCALE = 1.25;
+const STACK_Z_SCALE_MIN = 0.05;
+const STACK_Z_SCALE_MAX = 10;
+
+
+function normalizeStackZScale(value) {
+  const scale = Number(value);
+  if (!Number.isFinite(scale) || scale <= 0) return 1;
+  return clamp(scale, STACK_Z_SCALE_MIN, STACK_Z_SCALE_MAX);
+}
+
+
+function syncStackZScaleControl() {
+  if (!dom.stackZScale) return;
+  dom.stackZScale.value = String(Math.round(app.ui.stackZScale * 100));
+}
+
+
+function setStackZScale(value, { fit = false } = {}) {
+  const next = normalizeStackZScale(value);
+  const changed = Math.abs(next - app.ui.stackZScale) > 1e-9;
+  app.ui.stackZScale = next;
+  localStorage.setItem('structz-stack-z-scale', String(next));
+  syncStackZScaleControl();
+  if (changed) renderStackStage(fit);
+}
 
 
 function normalizeDimensionFontScale(value) {
@@ -674,19 +704,27 @@ async function saveProjectCopy() {
 
 function sharedComponentMarkup() {
   if (!app.sharedComponents.length) {
-    return '<div class="shared-empty">共享库还是空的。先选中一个构件，再点击下方“存入当前构件”。</div>';
+    return '<div class="shared-empty">共享库还是空的。先选中一个构件，再点击下方“上传当前构件”。</div>';
   }
   return app.sharedComponents
-    .map((component) => `
-      <div class="shared-item">
-        <span class="object-swatch" style="--swatch:${escapeHtml(component.color)}"></span>
-        <span class="shared-item-copy">
-          <strong>${escapeHtml(component.name)}</strong>
-          <span>${escapeHtml(BASE_SHAPE_LABELS[component.shapeType] || BASE_SHAPE_LABELS.box)} · ${formatNumber(component.length)} × ${formatNumber(component.width)} × ${formatNumber(component.height)}</span>
-        </span>
-        <button class="btn btn-soft" type="button" data-add-shared="${escapeHtml(component.id)}">加入项目</button>
-      </div>
-    `)
+    .map((component) => {
+      const owner = component.ownerName || '匿名用户';
+      const ownerLabel = component.editable ? '我的' : owner;
+      return `
+        <div class="shared-item ${component.editable ? 'is-owned' : ''}">
+          <span class="object-swatch" style="--swatch:${escapeHtml(component.color)}"></span>
+          <span class="shared-item-copy">
+            <strong>${escapeHtml(component.name)} <em class="shared-owner-tag">${escapeHtml(ownerLabel)}</em></strong>
+            <span>${escapeHtml(BASE_SHAPE_LABELS[component.shapeType] || BASE_SHAPE_LABELS.box)} · ${formatNumber(component.length)} × ${formatNumber(component.width)} × ${formatNumber(component.height)}</span>
+          </span>
+          <span class="shared-item-actions">
+            <button class="btn btn-soft" type="button" data-add-shared="${escapeHtml(component.id)}">加入项目</button>
+            <button class="row-action" type="button" data-download-shared="${escapeHtml(component.id)}" title="下载为 JSON" aria-label="下载为 JSON">↓</button>
+            ${component.editable ? `<button class="row-action is-danger" type="button" data-delete-shared="${escapeHtml(component.id)}" title="从共享库删除" aria-label="从共享库删除">×</button>` : ''}
+          </span>
+        </div>
+      `;
+    })
     .join('');
 }
 
@@ -694,16 +732,24 @@ function sharedComponentMarkup() {
 function renderSharedLibraryModal() {
   const root = $('modal-root');
   const base = selectedBase();
+  const identity = getSharedIdentity();
   root.innerHTML = `
     <div class="modal-backdrop" role="presentation">
       <div class="modal-card shared-modal" role="dialog" aria-modal="true" aria-labelledby="shared-modal-title">
         <div class="modal-kicker">SHARED COMPONENTS</div>
-        <h3 id="shared-modal-title">共享构件库</h3>
-        <p>共享库保存在本机数据库中，可在任意项目之间复用。加入项目时会复制为新构件，不会影响其他项目。</p>
+        <h3 id="shared-modal-title">公共共享库</h3>
+        <p>共享库写入服务器公共数据库：所有用户都可以加入项目或下载，只有上传者可以更新和删除。</p>
+        <div class="shared-identity">
+          <label class="field">
+            <span>我的上传署名</span>
+            <input class="input" data-shared-owner-name value="${escapeHtml(identity.name)}" maxlength="80" />
+          </label>
+          <small>署名用于展示；修改权限绑定当前浏览器身份。</small>
+        </div>
         <div class="shared-list" id="shared-list">${sharedComponentMarkup()}</div>
         <div class="modal-actions">
           <button class="btn btn-ghost" type="button" data-shared-close>关闭</button>
-          <button class="btn btn-primary" type="button" data-shared-save ${base ? '' : 'disabled'}>存入当前构件</button>
+          <button class="btn btn-primary" type="button" data-shared-save ${base ? '' : 'disabled'}>上传当前构件</button>
         </div>
       </div>
     </div>
@@ -715,6 +761,11 @@ function renderSharedLibraryModal() {
   root.querySelector('[data-shared-close]').addEventListener('click', close);
   root.querySelector('.modal-backdrop').addEventListener('click', (event) => {
     if (event.target.classList.contains('modal-backdrop')) close();
+  });
+  root.querySelector('[data-shared-owner-name]').addEventListener('change', (event) => {
+    const identity = setSharedOwnerName(event.target.value);
+    event.target.value = identity.name;
+    toast('共享署名已更新为“' + identity.name + '”', 'success');
   });
   root.querySelectorAll('[data-add-shared]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -737,7 +788,32 @@ function renderSharedLibraryModal() {
       renderAll();
       queueSnapshotSave();
       close();
-      toast(`已从共享库加入“${created.name}”`, 'success');
+      toast('已从共享库加入“' + created.name + '”', 'success');
+    });
+  });
+  root.querySelectorAll('[data-download-shared]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const component = app.sharedComponents.find((item) => item.id === button.dataset.downloadShared);
+      if (!component) return;
+      exportSharedComponentFile(component);
+      toast('已下载“' + component.name + '”的 JSON', 'success');
+    });
+  });
+  root.querySelectorAll('[data-delete-shared]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const component = app.sharedComponents.find((item) => item.id === button.dataset.deleteShared);
+      if (!component) return;
+      if (!window.confirm('确定从共享库删除“' + component.name + '”？')) return;
+      button.disabled = true;
+      try {
+        await deleteSharedComponent(component.id);
+        await refreshSharedComponents();
+        renderSharedLibraryModal();
+        toast('已从共享库删除“' + component.name + '”', 'success');
+      } catch (error) {
+        button.disabled = false;
+        toast('删除失败：' + error.message, 'error', 5000);
+      }
     });
   });
   root.querySelector('[data-shared-save]').addEventListener('click', async (event) => {
@@ -756,10 +832,10 @@ function renderSharedLibraryModal() {
       });
       await refreshSharedComponents();
       renderSharedLibraryModal();
-      toast(`“${current.name}”已存入共享库`, 'success');
+      toast('“' + current.name + '”已上传到共享库', 'success');
     } catch (error) {
       event.currentTarget.disabled = false;
-      toast(`存入共享库失败：${error.message}`, 'error', 5000);
+      toast('上传共享库失败：' + error.message, 'error', 5000);
     }
   });
 }
@@ -772,6 +848,74 @@ async function openSharedLibrary() {
   } catch (error) {
     toast(`共享库读取失败：${error.message}`, 'error', 5000);
   }
+}
+
+
+function openHelpPage() {
+  const root = $('modal-root');
+  root.innerHTML = `
+    <div class="modal-backdrop" role="presentation">
+      <div class="modal-card help-modal" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+        <div class="modal-kicker">HELP / QUICK START</div>
+        <h3 id="help-modal-title">STRUCT.Z 使用帮助</h3>
+        <p>按照“基础构件 → 组合结构 → 堆叠场”的顺序工作。所有修改都会自动保存到当前项目。</p>
+        <div class="help-grid">
+          <section class="help-section">
+            <h4>01 · 基础构件</h4>
+            <ul>
+              <li>选择矩形体、圆柱体或球体，输入长宽高与颜色。</li>
+              <li>“等比缩放”会同时改变三个实际尺寸，并同步到所有引用它的组合与堆叠。</li>
+              <li>CSV / JSON 可导入，也可导出并下载模板。</li>
+              <li>共享库支持上传、下载、加入项目；只有上传者可修改。</li>
+            </ul>
+          </section>
+          <section class="help-section">
+            <h4>02 · 组合结构</h4>
+            <ul>
+              <li>把基础构件加为实例，输入实例名和 X / Y / Z 坐标。</li>
+              <li>实例支持 90° 旋转，也可以在预览中直接拖动。</li>
+              <li>导出 JSON 会包含依赖的基础构件，方便在其他项目导入。</li>
+              <li>在堆叠场勾选多个实例，可反向保存为新的组合结构。</li>
+            </ul>
+          </section>
+          <section class="help-section">
+            <h4>03 · 堆叠场</h4>
+            <ul>
+              <li>Z 自动堆叠会按 X / Y 投影找到支撑面。</li>
+              <li>使用上方视图切换：俯视移动 X / Y，前后左右视图还可移动 Z。</li>
+              <li>拖动时按 Shift 可临时关闭吸附。</li>
+              <li>Z 比例只改变显示高度，不改变真实坐标。</li>
+              <li>XY 尺寸可按实例分别开关，字号可调。</li>
+            </ul>
+          </section>
+          <section class="help-section">
+            <h4>04 · 项目与导出</h4>
+            <ul>
+              <li>顶部可切换、新建、另存项目，并导入 / 导出项目 JSON。</li>
+              <li>“视图 PPTX”导出俯、前、左、两个 45° 斜视和当前视图。</li>
+              <li>数据库按钮下载 SQLite 备份；项目 JSON 是最轻量的交换格式。</li>
+            </ul>
+          </section>
+        </div>
+        <div class="help-shortcut">
+          <b>快捷操作</b>
+          <span>双击 3D 视图适配视图</span>
+          <span>滚轮缩放</span>
+          <span>在组合中按 R 旋转实例</span>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-primary" type="button" data-help-close>开始使用</button>
+        </div>
+      </div>
+    </div>
+  `;
+  const close = () => {
+    root.innerHTML = '';
+  };
+  root.querySelector('[data-help-close]').addEventListener('click', close);
+  root.querySelector('.modal-backdrop').addEventListener('click', (event) => {
+    if (event.target.classList.contains('modal-backdrop')) close();
+  });
 }
 
 
@@ -849,6 +993,16 @@ function renderBaseForm() {
         <label class="field">
           <span>${zLabel}</span>
           <input class="input mono" data-base-field="height" type="number" min="0.01" step="0.1" value="${base.height}" />
+        </label>
+      </div>
+      <div class="form-row" style="margin-top:8px">
+        <label class="field">
+          <span>\u7b49\u6bd4\u7f29\u653e</span>
+          <div class="scale-control">
+            <input class="input mono" data-base-scale type="number" min="1" max="1000" step="5" value="100" aria-label="\u7b49\u6bd4\u7f29\u653e\u767e\u5206\u6bd4" />
+            <span class="scale-unit">%</span>
+            <button class="btn btn-soft" type="button" data-apply-base-scale>\u5e94\u7528\u5c3a\u5bf8</button>
+          </div>
         </label>
       </div>
       <div class="color-row">
@@ -1026,6 +1180,7 @@ function renderStackControls() {
   dom.stackBaseZ.value = String(scene.baseZ ?? 0);
   dom.snapSelect.value = String(app.ui.snap);
   dom.coordOriginSelect.value = app.ui.coordOrigin;
+  syncStackZScaleControl();
   syncDimensionFontScaleControl();
   [...dom.viewTabs.querySelectorAll('.view-tab')].forEach((button) => {
     button.classList.toggle('is-active', button.dataset.view === app.ui.view);
@@ -1181,7 +1336,7 @@ function setStackItemDimensions(item, enabled) {
 
 
 function renderStackStage(fit = false) {
-  const display = getStackDisplay(app.snapshot);
+  const display = getStackDisplay(app.snapshot, { zScale: app.ui.stackZScale });
   const boxes = [];
   const anchors = new Map();
   for (const renderItem of display.renderItems) {
@@ -1199,6 +1354,7 @@ function renderStackStage(fit = false) {
   if (app.stages.stack.view !== app.ui.view) {
     app.stages.stack.setView(app.ui.view, { fit: false });
   }
+  app.stages.stack.setZDisplayScale(app.ui.stackZScale);
   app.stages.stack.setAutoStackZ(app.snapshot.stackScene.autoStackZ);
   app.stages.stack.setSnapStep(app.ui.snap);
   const dimensionIds = app.snapshot.stackScene.items
@@ -1397,6 +1553,35 @@ function setBaseColor(base, color, { syncText = true } = {}) {
 }
 
 
+function applyBaseScale() {
+  const base = selectedBase();
+  const input = dom.baseInspector.querySelector('[data-base-scale]');
+  if (!base || !input) return;
+  const percent = Number(input.value);
+  if (!Number.isFinite(percent) || percent < 1 || percent > 1000) {
+    toast('\u8bf7\u8f93\u5165 1-1000 \u4e4b\u95f4\u7684\u7f29\u653e\u767e\u5206\u6bd4', 'error');
+    input.classList.add('is-invalid');
+    return;
+  }
+  input.classList.remove('is-invalid');
+  const factor = percent / 100;
+  const next = {
+    length: Math.round(base.length * factor * 10000) / 10000,
+    width: Math.round(base.width * factor * 10000) / 10000,
+    height: Math.round(base.height * factor * 10000) / 10000,
+  };
+  if (Object.values(next).some((value) => value <= 0 || value > 1000)) {
+    toast('\u7f29\u653e\u540e\u7684\u5c3a\u5bf8\u8d85\u51fa 0-1000 \u8303\u56f4\uff0c\u8bf7\u8c03\u6574\u6bd4\u4f8b', 'error', 4200);
+    return;
+  }
+  const before = `${formatNumber(base.length)} \u00d7 ${formatNumber(base.width)} \u00d7 ${formatNumber(base.height)}`;
+  Object.assign(base, next);
+  refreshAfterBaseChange();
+  renderBaseForm();
+  setStatus(`\u201c${base.name}\u201d\u5df2\u6309 ${percent}% \u7b49\u6bd4\u8c03\u6574\uff1a${before} \u2192 ${formatNumber(base.length)} \u00d7 ${formatNumber(base.width)} \u00d7 ${formatNumber(base.height)}`);
+}
+
+
 function bindBaseEvents() {
   $('add-base-btn').addEventListener('click', () => addBase());
   dom.duplicateBaseBtn.addEventListener('click', duplicateSelectedBase);
@@ -1502,10 +1687,20 @@ function bindBaseEvents() {
   });
 
   dom.baseInspector.addEventListener('click', (event) => {
+    if (event.target.closest('[data-apply-base-scale]')) {
+      applyBaseScale();
+      return;
+    }
     const swatch = event.target.closest('[data-base-color]');
     if (!swatch) return;
     const base = selectedBase();
     if (base) setBaseColor(base, swatch.dataset.baseColor);
+  });
+
+  dom.baseInspector.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || !event.target.matches('[data-base-scale]')) return;
+    event.preventDefault();
+    applyBaseScale();
   });
 }
 
@@ -1898,6 +2093,23 @@ function bindStackEvents() {
     setStatus(`坐标基准已切换为${stackCoordModeLabel()}`);
   });
 
+  dom.stackZScale.addEventListener('input', () => {
+    const percent = Number(dom.stackZScale.value);
+    if (!Number.isFinite(percent) || percent < 5 || percent > 400) return;
+    setStackZScale(percent / 100);
+  });
+
+  dom.stackZScale.addEventListener('change', () => {
+    const raw = Number(dom.stackZScale.value);
+    const percent = Number.isFinite(raw) && raw > 0
+      ? Math.round(clamp(raw, STACK_Z_SCALE_MIN * 100, STACK_Z_SCALE_MAX * 100))
+      : Math.round(app.ui.stackZScale * 100);
+    dom.stackZScale.value = String(percent);
+    setStackZScale(percent / 100);
+    app.stages.stack.fit();
+    setStatus(`Z \u8f74\u663e\u793a\u6bd4\u4f8b\u5df2\u8c03\u6574\u4e3a ${percent}%\uff0c\u771f\u5b9e\u5750\u6807\u4e0d\u53d8`);
+  });
+
   dom.stackList.addEventListener('click', (event) => {
     const selector = event.target.closest('[data-select-stack]');
     if (selector) {
@@ -2043,6 +2255,208 @@ function bindStackEvents() {
 }
 
 
+function safeFilePart(value) {
+  return String(value || 'struct-z')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .replace(/\s+/g, '-')
+    .slice(0, 80) || 'struct-z';
+}
+
+
+function downloadTextFile(filename, content, type = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+
+function csvCell(value) {
+  const text = String(value ?? '');
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+
+function baseRecordForExport(base) {
+  return {
+    name: base.name,
+    length: base.length,
+    width: base.width,
+    height: base.height,
+    color: base.color,
+    shapeType: normalizedBaseShape(base),
+    notes: base.notes || '',
+  };
+}
+
+
+function basesToCsv(bases) {
+  const headers = ['name', 'length', 'width', 'height', 'color', 'shapeType', 'notes'];
+  const rows = bases.map((base) => {
+    const record = baseRecordForExport(base);
+    return headers.map((key) => csvCell(record[key])).join(',');
+  });
+  return '\ufeff' + headers.join(',') + '\n' + rows.join('\n') + '\n';
+}
+
+
+function exportBaseComponentsFile() {
+  const bases = app.snapshot?.baseStructures || [];
+  if (!bases.length) {
+    toast('\u6ca1\u6709\u53ef\u5bfc\u51fa\u7684\u57fa\u7840\u6784\u4ef6', 'error');
+    return;
+  }
+  const filename = 'struct-z-bases-' + safeFilePart(app.snapshot.project.name) + '.csv';
+  downloadTextFile(filename, basesToCsv(bases), 'text/csv;charset=utf-8');
+  setStatus('\u5df2\u5bfc\u51fa ' + bases.length + ' \u4e2a\u57fa\u7840\u6784\u4ef6');
+}
+
+
+function downloadBaseTemplate() {
+  const template = [
+    {
+      name: '\u793a\u4f8b\u65b9\u5757',
+      length: 2.4,
+      width: 1.8,
+      height: 1,
+      color: '#E15632',
+      shapeType: 'box',
+      notes: '\u53ef\u5220\u9664\u793a\u4f8b\u884c',
+    },
+    {
+      name: '\u793a\u4f8b\u5706\u67f1',
+      length: 1.8,
+      width: 1.8,
+      height: 2.4,
+      color: 'lightblue',
+      shapeType: 'cylinder',
+      notes: '\u652f\u6301 HTML \u989c\u8272\u540d',
+    },
+  ];
+  downloadTextFile('struct-z-base-template.csv', basesToCsv(template), 'text/csv;charset=utf-8');
+  setStatus('\u57fa\u7840\u6784\u4ef6 CSV \u6a21\u677f\u5df2\u4e0b\u8f7d');
+}
+
+
+function compositeBundleForExport(composite) {
+  const baseById = new Map(app.snapshot.baseStructures.map((base) => [base.id, base]));
+  const dependencyIds = new Set(
+    composite.instances.map((instance) => instance.baseStructureId).filter(Boolean),
+  );
+  const bases = [...dependencyIds]
+    .map((id) => baseById.get(id))
+    .filter(Boolean)
+    .map(baseRecordForExport);
+  return {
+    format: 'structz-composite-bundle',
+    version: 1,
+    baseStructures: bases,
+    compositeStructures: [
+      {
+        name: composite.name,
+        description: composite.description || '',
+        instances: composite.instances.map((instance) => {
+          const source = baseById.get(instance.baseStructureId);
+          return {
+            name: instance.name,
+            baseStructureId: instance.baseStructureId,
+            baseStructureName: source?.name || '',
+            x: instance.x,
+            y: instance.y,
+            z: instance.z,
+            rotationZ: instance.rotationZ,
+          };
+        }),
+      },
+    ],
+  };
+}
+
+
+function exportSelectedCompositeFile() {
+  const composite = selectedComposite();
+  if (!composite) {
+    toast('\u8bf7\u5148\u9009\u62e9\u4e00\u4e2a\u7ec4\u5408\u7ed3\u6784', 'error');
+    return;
+  }
+  const filename = 'struct-z-composite-' + safeFilePart(composite.name) + '.json';
+  downloadTextFile(
+    filename,
+    JSON.stringify(compositeBundleForExport(composite), null, 2),
+    'application/json;charset=utf-8',
+  );
+  setStatus('\u5df2\u5bfc\u51fa\u7ec4\u5408\u201c' + composite.name + '\u201d\u53ca\u4f9d\u8d56\u7684\u57fa\u7840\u6784\u4ef6');
+}
+
+
+function downloadCompositeTemplate() {
+  const template = {
+    format: 'structz-composite-bundle',
+    version: 1,
+    baseStructures: [
+      {
+        name: '\u6a21\u677f\u65b9\u5757',
+        length: 2,
+        width: 1,
+        height: 1,
+        color: 'orange',
+        shapeType: 'box',
+        notes: '',
+      },
+    ],
+    compositeStructures: [
+      {
+        name: '\u6a21\u677f\u7ec4\u5408',
+        description: '\u4e24\u4e2a\u6a21\u677f\u65b9\u5757\u5e76\u6392',
+        instances: [
+          {
+            name: '\u65b9\u5757 A',
+            baseStructureName: '\u6a21\u677f\u65b9\u5757',
+            x: -0.6,
+            y: 0,
+            z: 0,
+            rotationZ: 0,
+          },
+          {
+            name: '\u65b9\u5757 B',
+            baseStructureName: '\u6a21\u677f\u65b9\u5757',
+            x: 0.6,
+            y: 0,
+            z: 0,
+            rotationZ: 90,
+          },
+        ],
+      },
+    ],
+  };
+  downloadTextFile(
+    'struct-z-composite-template.json',
+    JSON.stringify(template, null, 2),
+    'application/json;charset=utf-8',
+  );
+  setStatus('\u7ec4\u5408\u7ed3\u6784 JSON \u6a21\u677f\u5df2\u4e0b\u8f7d');
+}
+
+
+function exportSharedComponentFile(component) {
+  const payload = {
+    format: 'structz-base',
+    version: 1,
+    baseStructures: [baseRecordForExport(component)],
+  };
+  downloadTextFile(
+    'struct-z-shared-' + safeFilePart(component.name) + '.json',
+    JSON.stringify(payload, null, 2),
+    'application/json;charset=utf-8',
+  );
+}
+
+
 async function handleProjectFile(file) {
   if (!file) return;
   try {
@@ -2083,7 +2497,13 @@ async function handleCompositeFile(file) {
   if (!file) return;
   try {
     const text = await readFileAsText(file);
-    const composites = parseCompositeFile(text, app.snapshot);
+    const bundle = parseCompositeBundle(text, app.snapshot);
+    const baseStart = app.snapshot.baseStructures.length;
+    bundle.bases.forEach((base, index) => {
+      base.sortOrder = baseStart + index;
+    });
+    app.snapshot.baseStructures.push(...bundle.bases);
+    const composites = bundle.composites;
     const start = app.snapshot.compositeStructures.length;
     composites.forEach((composite, index) => {
       composite.sortOrder = start + index;
@@ -2093,7 +2513,11 @@ async function handleCompositeFile(file) {
     app.ui.instanceId = null;
     renderAll();
     queueSnapshotSave();
-    toast(`已导入 ${composites.length} 个组合结构`, 'success');
+    toast(
+      `已导入 ${composites.length} 个组合结构`
+        + (bundle.bases.length ? `和 ${bundle.bases.length} 个依赖基础构件` : ''),
+      'success',
+    );
   } catch (error) {
     toast(`组合导入失败：${error.message}`, 'error', 5000);
   }
@@ -2295,9 +2719,15 @@ function bindHeaderEvents() {
 
   $('sample-btn').addEventListener('click', loadSample);
   $('reset-btn').addEventListener('click', resetAll);
+  $('help-btn').addEventListener('click', openHelpPage);
+  $('stack-help-tips').querySelector('[data-open-help]').addEventListener('click', openHelpPage);
   $('import-project-btn').addEventListener('click', () => dom.projectFileInput.click());
   $('import-base-btn').addEventListener('click', () => dom.baseFileInput.click());
   $('import-composite-btn').addEventListener('click', () => dom.compositeFileInput.click());
+  $('export-base-btn').addEventListener('click', exportBaseComponentsFile);
+  $('base-template-btn').addEventListener('click', downloadBaseTemplate);
+  $('export-composite-btn').addEventListener('click', exportSelectedCompositeFile);
+  $('composite-template-btn').addEventListener('click', downloadCompositeTemplate);
   $('export-btn').addEventListener('click', async () => {
     await flushSave();
     downloadProjectExport();
@@ -2372,6 +2802,7 @@ async function init() {
   const loading = showLoading();
   const savedSnap = Number(localStorage.getItem('structz-snap'));
   if (Number.isFinite(savedSnap) && savedSnap > 0) app.ui.snap = savedSnap;
+  app.ui.stackZScale = normalizeStackZScale(localStorage.getItem('structz-stack-z-scale'));
   const savedOrigin = localStorage.getItem('structz-coord-origin');
   if (savedOrigin === 'zero' || savedOrigin === 'center') app.ui.coordOrigin = savedOrigin;
   app.ui.showDimensions = localStorage.getItem('structz-dimensions') === '1';

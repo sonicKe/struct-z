@@ -167,6 +167,32 @@ test('display boxes include the computed Z offset', () => {
 });
 
 
+test('Z display scale changes geometry and bounds without changing stack metrics', () => {
+  const bases = [makeBase('first', 2, 2, 1), makeBase('second', 1, 1, 2)];
+  const items = [
+    makeItem('first-item', 'first', 0, 0, 0),
+    makeItem('second-item', 'second', 0, 0, 1),
+  ];
+  const snapshot = makeSnapshot(bases, items, { stackGap: 0.25 });
+
+  const real = getStackDisplay(snapshot);
+  const scaled = getStackDisplay(snapshot, { zScale: 1.5 });
+  const realSecond = real.renderItems.find((entry) => entry.metric.item.id === 'second-item');
+  const scaledSecond = scaled.renderItems.find((entry) => entry.metric.item.id === 'second-item');
+  const realMetric = real.metrics.find((entry) => entry.item.id === 'second-item');
+  const scaledMetric = scaled.metrics.find((entry) => entry.item.id === 'second-item');
+
+  assert.equal(scaled.zScale, 1.5);
+  assert.equal(scaledMetric.z, realMetric.z);
+  assert.equal(scaledMetric.height, realMetric.height);
+  assert.ok(Math.abs(scaledSecond.boxes[0].z - realSecond.boxes[0].z * 1.5) < 1e-9);
+  assert.ok(Math.abs(scaledSecond.boxes[0].height - realSecond.boxes[0].height * 1.5) < 1e-9);
+  assert.ok(Math.abs(scaled.bounds.height - real.bounds.height * 1.5) < 1e-9);
+  assert.equal(scaled.bounds.width, real.bounds.width);
+  assert.equal(scaled.bounds.depth, real.bounds.depth);
+});
+
+
 test('mirrorX and mirrorY reflect the composite around its footprint center', () => {
   const base = makeBase('unit', 1, 1, 1);
   const composite = {

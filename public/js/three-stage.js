@@ -291,6 +291,7 @@ export class ThreeStage {
     this.showAxes = options.axes ?? true;
     this.snapStep = options.snapStep ?? 0.25;
     this.autoStackZ = true;
+    this.zDisplayScale = 1;
     this.showDimensions = Boolean(options.showDimensions);
     this.dimensionFontScale = normalizeDimensionFontScale(options.dimensionFontScale);
     this.dimensionIds = null;
@@ -753,6 +754,12 @@ export class ThreeStage {
   }
 
 
+  setZDisplayScale(scale) {
+    const value = Number(scale);
+    this.zDisplayScale = Number.isFinite(value) && value > 0 ? value : 1;
+  }
+
+
   setShowDimensions(enabled) {
     this.showDimensions = Boolean(enabled);
     if (this.dimensionGroups) this.buildDimensions(this.dimensionGroups, this.selectedId);
@@ -1018,7 +1025,11 @@ export class ThreeStage {
     } else {
       normal = new THREE.Vector3(1, 0, 0);
     }
-    const anchorPoint = new THREE.Vector3(anchor.x, anchor.y, anchor.z);
+    const anchorPoint = new THREE.Vector3(
+      anchor.x,
+      anchor.y,
+      anchor.z * this.zDisplayScale,
+    );
     this.dragPlane.setFromNormalAndCoplanarPoint(normal, anchorPoint);
     this.setPointer(event);
     this.raycaster.setFromCamera(this.pointer, this.activeCamera);
@@ -1065,10 +1076,22 @@ export class ThreeStage {
       changes.y = snapValue(this.drag.anchor.y + dy, this.snapStep, snap);
     } else if (this.drag.view === 'front' || this.drag.view === 'back') {
       changes.x = snapValue(this.drag.anchor.x + dx, this.snapStep, snap);
-      if (!this.autoStackZ) changes.z = snapValue(this.drag.anchor.z + dz, this.snapStep, snap);
+      if (!this.autoStackZ) {
+        changes.z = snapValue(
+          this.drag.anchor.z + dz / this.zDisplayScale,
+          this.snapStep,
+          snap,
+        );
+      }
     } else if (this.drag.view === 'left' || this.drag.view === 'right') {
       changes.y = snapValue(this.drag.anchor.y + dy, this.snapStep, snap);
-      if (!this.autoStackZ) changes.z = snapValue(this.drag.anchor.z + dz, this.snapStep, snap);
+      if (!this.autoStackZ) {
+        changes.z = snapValue(
+          this.drag.anchor.z + dz / this.zDisplayScale,
+          this.snapStep,
+          snap,
+        );
+      }
     }
 
     this.onDrag(this.drag.itemId, changes, {

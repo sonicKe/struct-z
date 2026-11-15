@@ -81,6 +81,12 @@ class SharedComponentInput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     name: str = Field(min_length=1, max_length=120)
+    ownerName: str = Field(default="", max_length=80)
+    @field_validator("ownerName")
+    @classmethod
+    def clean_owner_name(cls, value: str) -> str:
+        return value.strip()
+
     length: float = Field(gt=0, le=1000)
     width: float = Field(gt=0, le=1000)
     height: float = Field(gt=0, le=1000)
@@ -107,6 +113,7 @@ class SharedComponentInput(BaseModel):
 
 class SharedComponent(SharedComponentInput):
     id: str = Field(min_length=1, max_length=120)
+    editable: bool = False
     updatedAt: str | None = None
 
 

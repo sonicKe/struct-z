@@ -194,6 +194,40 @@ export function parseCompositeFile(text, snapshot) {
 }
 
 
+export function parseCompositeBundle(text, snapshot) {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error('\u6587\u4ef6\u5185\u5bb9\u4e3a\u7a7a');
+  const raw = JSON.parse(trimmed);
+  const records = Array.isArray(raw)
+    ? raw
+    : raw.compositeStructures || (raw.name && (raw.instances || raw.components) ? [raw] : []);
+  if (!records.length) throw new Error('\u6ca1\u6709\u627e\u5230\u53ef\u5bfc\u5165\u7684\u7ec4\u5408\u7ed3\u6784');
+
+  const existingNames = new Set((snapshot.baseStructures || []).map((item) => item.name));
+  const referencedNames = new Set(
+    records.flatMap((record) => (record.instances || record.components || []).map(
+      (instance) => instance.baseStructureName || instance.baseName || instance.base,
+    )).filter(Boolean),
+  );
+  const rawBases = Array.isArray(raw.baseStructures) ? raw.baseStructures : [];
+  const importedBases = rawBases
+    .filter((record) => {
+      const name = String(record.name || '').trim();
+      if (!name || existingNames.has(name)) return false;
+      return !referencedNames.size || referencedNames.has(name);
+    })
+    .map((record, index) => baseFromRecord(record, index, existingNames));
+  const baseSnapshot = {
+    ...snapshot,
+    baseStructures: [...(snapshot.baseStructures || []), ...importedBases],
+  };
+  return {
+    bases: importedBases,
+    composites: records.map((record, index) => compositeFromRecord(record, baseSnapshot, index)),
+  };
+}
+
+
 export function readFileAsText(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

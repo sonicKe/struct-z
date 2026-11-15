@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import shutil
@@ -201,6 +203,26 @@ def main() -> None:
             assert dimension_state["baseAnnotations"] >= 2, dimension_state
             assert dimension_state["compositeAnnotations"] >= 2, dimension_state
             assert dimension_state["stackAnnotations"] >= 2, dimension_state
+
+            assert page.locator("#stack-help-tips").is_visible()
+            page.click("#help-btn")
+            page.wait_for_selector(".help-modal", timeout=5000)
+            help_state = page.evaluate(
+                """
+                () => ({
+                  sections: document.querySelectorAll('.help-modal .help-section').length,
+                  tips: document.getElementById('stack-help-tips').innerText,
+                  hasClose: Boolean(document.querySelector('[data-help-close]')),
+                })
+                """
+            )
+            assert help_state["sections"] >= 4, help_state
+            assert "Shift" in help_state["tips"], help_state
+            assert help_state["hasClose"] is True, help_state
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(ARTIFACTS / "e2e-help.png"))
+            page.click("[data-help-close]")
+            page.wait_for_selector(".help-modal", state="detached", timeout=5000)
 
             dimension_item_id = page.evaluate(
                 "() => window.__STRUCTZ__.app.snapshot.stackScene.items[0].id"
@@ -1022,9 +1044,146 @@ def main() -> None:
                 "(id) => window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.id === id).color",
                 color_base_id,
             ) == "#ADD8E6"
+
+            base_scale_before = page.evaluate(
+                """
+                (id) => {
+                  const base = window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.id === id);
+                  return { name: base.name, length: base.length, width: base.width, height: base.height };
+                }
+                """,
+                color_base_id,
+            )
+            page.locator("[data-base-scale]").fill("150")
+            page.click("[data-apply-base-scale]")
+            page.wait_for_timeout(450)
+            base_scale_after = page.evaluate(
+                """
+                (id) => {
+                  const base = window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.id === id);
+                  return { length: base.length, width: base.width, height: base.height };
+                }
+                """,
+                color_base_id,
+            )
+            for field in ("length", "width", "height"):
+                assert abs(base_scale_after[field] - base_scale_before[field] * 1.5) < 1e-6, (
+                    field,
+                    base_scale_before,
+                    base_scale_after,
+                )
+            assert page.locator("[data-base-scale]").input_value() == "100"
+
+            base_export_path = temp_dir / "e2e-bases.csv"
+            with page.expect_download(timeout=15000) as download_info:
+                page.click("#export-base-btn")
+            download_info.value.save_as(str(base_export_path))
+            base_export_text = base_export_path.read_text(encoding="utf-8-sig")
+            assert base_export_text.startswith("name,length,width,height,color,shapeType,notes"), base_export_text[:160]
+            base_export_rows = list(csv.DictReader(io.StringIO(base_export_text)))
+            assert len(base_export_rows) == page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length"
+            )
+            exported_base_row = next(
+                row for row in base_export_rows if row["name"] == base_scale_before["name"]
+            )
+            assert abs(float(exported_base_row["length"]) - base_scale_after["length"]) < 1e-6
+            assert exported_base_row["color"] == "#ADD8E6"
+
+            base_template_path = temp_dir / "e2e-base-template.csv"
+            with page.expect_download(timeout=15000) as download_info:
+                page.click("#base-template-btn")
+            download_info.value.save_as(str(base_template_path))
+            base_template_rows = list(
+                csv.DictReader(io.StringIO(base_template_path.read_text(encoding="utf-8-sig")))
+            )
+            assert len(base_template_rows) == 2, base_template_rows
+            assert {row["shapeType"] for row in base_template_rows} == {"box", "cylinder"}
+
+            page.locator("#composite-switcher [data-composite-id]").first.click()
+            page.wait_for_timeout(350)
+            selected_composite_name = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures.find((item) => item.id === window.__STRUCTZ__.app.ui.compositeId).name"
+            )
+            composite_export_path = temp_dir / "e2e-composite.json"
+            with page.expect_download(timeout=15000) as download_info:
+                page.click("#export-composite-btn")
+            download_info.value.save_as(str(composite_export_path))
+            composite_export = json.loads(composite_export_path.read_text(encoding="utf-8"))
+            assert composite_export["format"] == "structz-composite-bundle", composite_export
+            assert composite_export["compositeStructures"][0]["name"] == selected_composite_name
+            bundle_base_names = {item["name"] for item in composite_export["baseStructures"]}
+            bundle_refs = {
+                item["baseStructureName"]
+                for item in composite_export["compositeStructures"][0]["instances"]
+            }
+            assert bundle_refs and bundle_refs <= bundle_base_names, (bundle_refs, bundle_base_names)
+
+            composite_template_path = temp_dir / "e2e-composite-template.json"
+            with page.expect_download(timeout=15000) as download_info:
+                page.click("#composite-template-btn")
+            download_info.value.save_as(str(composite_template_path))
+            composite_template = json.loads(composite_template_path.read_text(encoding="utf-8"))
+            assert composite_template["format"] == "structz-composite-bundle"
+            assert composite_template["baseStructures"] and composite_template["compositeStructures"]
+
             page.locator("#ui-font-scale-select").select_option("1.4")
             page.wait_for_timeout(300)
             assert page.evaluate("localStorage.getItem('structz-ui-font-scale')") == "1.4"
+            stack_layout_before = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const raw = window.__STRUCTZ__.computeStack(app.snapshot);
+                  return {
+                    itemZ: raw.items[0].z,
+                    height: raw.bounds.height,
+                    width: raw.bounds.width,
+                  };
+                }
+                """
+            )
+            page.locator("#stack-z-scale").fill("3")
+            page.locator("#stack-z-scale").dispatch_event("change")
+            page.wait_for_timeout(400)
+            assert page.evaluate("localStorage.getItem('structz-stack-z-scale')") == "0.05"
+            assert page.locator("#stack-z-scale").input_value() == "5"
+            assert page.evaluate("() => window.__STRUCTZ__.stages.stack.zDisplayScale") == 0.05
+
+            page.locator("#stack-z-scale").fill("1200")
+            page.locator("#stack-z-scale").dispatch_event("change")
+            page.wait_for_timeout(400)
+            assert page.evaluate("localStorage.getItem('structz-stack-z-scale')") == "10"
+            assert page.locator("#stack-z-scale").input_value() == "1000"
+            assert page.evaluate("() => window.__STRUCTZ__.stages.stack.zDisplayScale") == 10
+
+            page.locator("#stack-z-scale").fill("150")
+            page.locator("#stack-z-scale").dispatch_event("change")
+            page.wait_for_timeout(400)
+            assert page.evaluate("localStorage.getItem('structz-stack-z-scale')") == "1.5"
+            stack_layout_now = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const raw = window.__STRUCTZ__.computeStack(app.snapshot);
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  return {
+                    scale: app.ui.stackZScale,
+                    itemZ: raw.items[0].z,
+                    rawHeight: raw.bounds.height,
+                    stageHeight: stage.bounds.height,
+                    rawWidth: raw.bounds.width,
+                    stageWidth: stage.bounds.width,
+                    input: document.getElementById('stack-z-scale').value,
+                  };
+                }
+                """
+            )
+            assert stack_layout_now["scale"] == 1.5, stack_layout_now
+            assert stack_layout_now["input"] == "150", stack_layout_now
+            assert abs(stack_layout_now["itemZ"] - stack_layout_before["itemZ"]) < 1e-6
+            assert abs(stack_layout_now["stageHeight"] - stack_layout_before["height"] * 1.5) < 1e-6
+            assert abs(stack_layout_now["stageWidth"] - stack_layout_before["width"]) < 1e-6
             page.reload(wait_until="networkidle")
             page.wait_for_selector(".stack-row", timeout=15000)
             page.wait_for_timeout(700)
@@ -1080,6 +1239,33 @@ def main() -> None:
             assert persisted_interface["uiSelect"] == "1.4", persisted_interface
             assert persisted_interface["bodyFont"] == "18.2px", persisted_interface
             assert persisted_interface["color"] == "#ADD8E6", persisted_interface
+            persisted_stack_scale = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const raw = window.__STRUCTZ__.computeStack(app.snapshot);
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  return {
+                    scale: app.ui.stackZScale,
+                    stageScale: stage.zDisplayScale,
+                    stored: localStorage.getItem('structz-stack-z-scale'),
+                    input: document.getElementById('stack-z-scale').value,
+                    itemZ: raw.items[0].z,
+                    rawHeight: raw.bounds.height,
+                    stageHeight: stage.bounds.height,
+                    rawWidth: raw.bounds.width,
+                    stageWidth: stage.bounds.width,
+                  };
+                }
+                """
+            )
+            assert persisted_stack_scale["scale"] == 1.5, persisted_stack_scale
+            assert persisted_stack_scale["stageScale"] == 1.5, persisted_stack_scale
+            assert persisted_stack_scale["stored"] == "1.5", persisted_stack_scale
+            assert persisted_stack_scale["input"] == "150", persisted_stack_scale
+            assert abs(persisted_stack_scale["itemZ"] - stack_layout_before["itemZ"]) < 1e-6
+            assert abs(persisted_stack_scale["stageHeight"] - stack_layout_before["height"] * 1.5) < 1e-6
+            assert abs(persisted_stack_scale["stageWidth"] - stack_layout_before["width"]) < 1e-6
 
             original_project_id = page.evaluate(
                 "() => window.__STRUCTZ__.app.snapshot.project.id"
@@ -1103,6 +1289,23 @@ def main() -> None:
             page.locator("[data-shared-save]").click()
             page.wait_for_selector(".shared-item", timeout=10000)
             assert shared_base_name in page.locator("#shared-list").inner_text()
+            shared_owner_state = page.evaluate(
+                """
+                (name) => {
+                  const component = window.__STRUCTZ__.app.sharedComponents.find((item) => item.name === name);
+                  return {
+                    editable: component?.editable,
+                    ownerName: component?.ownerName,
+                    ownedRows: document.querySelectorAll('.shared-item.is-owned').length,
+                    ownedTags: [...document.querySelectorAll('.shared-item.is-owned .shared-owner-tag')].map((item) => item.textContent),
+                  };
+                }
+                """,
+                shared_base_name,
+            )
+            assert shared_owner_state["editable"] is True, shared_owner_state
+            assert shared_owner_state["ownedRows"] >= 1, shared_owner_state
+            assert "\u6211\u7684" in shared_owner_state["ownedTags"], shared_owner_state
             page.locator("[data-shared-close]").click()
 
             page.click("#new-project-btn")
@@ -1225,6 +1428,9 @@ def main() -> None:
             "JSON import, multi-select composite creation, composite rename, stack "
             "rename/hide/rotate/mirror, per-instance XY dimension toggles, adjustable "
             "dimension font, drag/Z edits, "
+            "persisted Z display scale, "
+            "base proportional scaling and CSV export/template, "
+            "composite JSON bundle export/template, in-app help, "
             "top-view shadow-free six-view PPTX export, front/back/left/right/bottom "
             "dimension axes and drag planes, named colors, adjustable UI font, "
             "shape creation entries, multi-project switching/save-as, shared components, "

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#ece8de" />
-    <title>构栈 / STRUCT.Z V1.0.1</title>
+    <title>构栈 / STRUCT.Z V1.1.0</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
     <script type="importmap">
@@ -25,7 +25,7 @@
           </div>
           <div class="brand-copy">
             <strong>构栈</strong>
-            <span>STRUCT.Z · V1.0.1</span>
+            <span>STRUCT.Z · V1.1.0</span>
           </div>
         </div>
 
@@ -39,6 +39,7 @@
         </div>
 
         <div class="header-actions">
+          <button id="help-btn" class="btn btn-ghost" type="button">帮助</button>
           <button id="sample-btn" class="btn btn-ghost" type="button">示例</button>
           <button id="reset-btn" class="btn btn-ghost" type="button">清空</button>
           <span class="header-divider"></span>
@@ -106,6 +107,8 @@
 
             <div class="panel-footer-actions">
               <button id="import-base-btn" class="btn btn-soft btn-full" type="button">导入 CSV / JSON</button>
+              <button id="export-base-btn" class="btn btn-soft" type="button" title="导出全部基础构件为 CSV">导出</button>
+              <button id="base-template-btn" class="btn btn-soft" type="button" title="下载基础构件 CSV 模板">模板</button>
               <button id="duplicate-base-btn" class="btn btn-soft" type="button">复制</button>
             </div>
           </div>
@@ -123,6 +126,12 @@
             <div class="panel-header-actions">
               <button id="delete-composite-btn" class="btn btn-square" type="button" title="删除当前组合结构">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 3.5h4M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4"/></svg>
+              </button>
+              <button id="export-composite-btn" class="btn btn-square" type="button" title="导出当前组合结构及依赖构件为 JSON">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17V7m0 0 3.5 3.5M10 7 6.5 10.5M4 4.5h12"/></svg>
+              </button>
+              <button id="composite-template-btn" class="btn btn-square" type="button" title="下载组合结构 JSON 模板">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5zM12 2.5v3h3M7.5 9h5M7.5 12h5M7.5 15h3"/></svg>
               </button>
               <button id="import-composite-btn" class="btn btn-square" type="button" title="导入组合结构">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0 3.5-3.5M10 13 6.5 9.5M4 15.5h12"/></svg>
@@ -230,11 +239,20 @@
                   <option value="zero">0点</option>
                 </select>
               </label>
+              <label class="mini-field" title="仅调整堆叠视图中的 Z 轴显示比例，不改变真实坐标或自动堆叠结果">
+                <span>Z 比例%</span>
+                <input id="stack-z-scale" class="mono" type="number" min="5" max="1000" step="5" value="100" aria-label="Z 轴显示缩放比例" />
+              </label>
               <button id="fit-view-btn" class="btn btn-icon btn-soft" type="button" title="适配视图" aria-label="适配视图">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4"/></svg>
               </button>
             </div>
 
+            <div id="stack-help-tips" class="stack-help-tips">
+              <span><b>拖动</b> 鼠标拖动实例，顶部可切换八个观察方向</span>
+              <span><b>多选</b> Shift 点击多个实例，可反向保存为组合</span>
+              <button class="text-action" type="button" data-open-help>查看帮助</button>
+            </div>
             <div class="stack-stage-wrap">
               <div id="stack-stage" class="stage stage-stack"></div>
               <div class="stack-stats" id="stack-stats">

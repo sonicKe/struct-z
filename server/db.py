@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS workspace_state (
 CREATE TABLE IF NOT EXISTS shared_components (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    owner_key TEXT NOT NULL DEFAULT '',
+    owner_name TEXT NOT NULL DEFAULT '',
     length REAL NOT NULL CHECK (length > 0),
     width REAL NOT NULL CHECK (width > 0),
     height REAL NOT NULL CHECK (height > 0),
@@ -196,6 +198,16 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE base_structures ADD COLUMN shape_type TEXT NOT NULL DEFAULT 'box'"
             )
+        shared_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(shared_components)").fetchall()
+        }
+        shared_migrations = {
+            "owner_key": "ALTER TABLE shared_components ADD COLUMN owner_key TEXT NOT NULL DEFAULT ''",
+            "owner_name": "ALTER TABLE shared_components ADD COLUMN owner_name TEXT NOT NULL DEFAULT ''",
+        }
+        for column, statement in shared_migrations.items():
+            if column not in shared_columns:
+                conn.execute(statement)
         row = conn.execute("SELECT id FROM projects WHERE id = ?", (PROJECT_ID,)).fetchone()
         if row is None:
             conn.execute(
@@ -554,42 +566,60 @@ def duplicate_active_project(name: str) -> ProjectSnapshot:
     return create_project(name, load_snapshot())
 
 
-def list_shared_components() -> list[SharedComponent]:
+def _shared_component_from_row(row: sqlite3.Row, owner_key: str) -> SharedComponent:
+    row_owner = row["owner_key"] or ""
+    return SharedComponent(
+        id=row["id"],
+        name=row["name"],
+        ownerName=row["owner_name"] or "",
+        editable=not row_owner or row_owner == owner_key,
+        length=row["length"],
+        width=row["width"],
+        height=row["height"],
+        color=row["color"],
+        shapeType=row["shape_type"],
+        notes=row["notes"],
+        updatedAt=row["updated_at"],
+    )
+
+
+def list_shared_components(owner_key: str = "") -> list[SharedComponent]:
     with closing(connect()) as conn:
         rows = conn.execute(
             "SELECT * FROM shared_components ORDER BY updated_at DESC, rowid DESC"
         ).fetchall()
-    return [
-        SharedComponent(
-            id=row["id"],
-            name=row["name"],
-            length=row["length"],
-            width=row["width"],
-            height=row["height"],
-            color=row["color"],
-            shapeType=row["shape_type"],
-            notes=row["notes"],
-            updatedAt=row["updated_at"],
-        )
-        for row in rows
-    ]
+    return [_shared_component_from_row(row, owner_key) for row in rows]
 
 
-def upsert_shared_component(data: SharedComponentInput) -> SharedComponent:
+def upsert_shared_component(
+    data: SharedComponentInput,
+    owner_key: str = "",
+    owner_name: str = "",
+) -> SharedComponent:
+    owner_key = (owner_key or "").strip()
+    if not owner_key:
+        raise ValueError("\u7f3a\u5c11\u4e0a\u4f20\u8005\u6807\u8bc6\uff0c\u65e0\u6cd5\u5199\u5165\u5171\u4eab\u5e93")
     now = utc_now()
     with closing(connect()) as conn, conn:
         existing = conn.execute(
-            "SELECT id FROM shared_components WHERE name = ? COLLATE NOCASE",
+            "SELECT id, owner_key, owner_name FROM shared_components WHERE name = ? COLLATE NOCASE",
             (data.name,),
         ).fetchone()
+        if existing and existing["owner_key"] and existing["owner_key"] != owner_key:
+            raise PermissionError("\u53ea\u6709\u4e0a\u4f20\u8005\u53ef\u4ee5\u4fee\u6539\u8fd9\u4e2a\u5171\u4eab\u6784\u4ef6")
         component_id = existing["id"] if existing else new_record_id("shared")
+        display_name = owner_name.strip() or data.ownerName.strip() or (
+            existing["owner_name"] if existing else ""
+        ) or "\u533f\u540d\u7528\u6237"
         conn.execute(
             """
             INSERT INTO shared_components
-                (id, name, length, width, height, color, shape_type, notes, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, owner_key, owner_name, length, width, height, color, shape_type, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
+                owner_key = excluded.owner_key,
+                owner_name = excluded.owner_name,
                 length = excluded.length,
                 width = excluded.width,
                 height = excluded.height,
@@ -601,6 +631,8 @@ def upsert_shared_component(data: SharedComponentInput) -> SharedComponent:
             (
                 component_id,
                 data.name,
+                owner_key,
+                display_name,
                 data.length,
                 data.width,
                 data.height,
@@ -610,4 +642,32 @@ def upsert_shared_component(data: SharedComponentInput) -> SharedComponent:
                 now,
             ),
         )
-    return SharedComponent(id=component_id, updatedAt=now, **data.model_dump())
+    return SharedComponent(
+        id=component_id,
+        name=data.name,
+        ownerName=display_name,
+        editable=True,
+        length=data.length,
+        width=data.width,
+        height=data.height,
+        color=data.color,
+        shapeType=data.shapeType,
+        notes=data.notes,
+        updatedAt=now,
+    )
+
+
+def delete_shared_component(component_id: str, owner_key: str = "") -> None:
+    owner_key = (owner_key or "").strip()
+    if not owner_key:
+        raise ValueError("\u7f3a\u5c11\u4e0a\u4f20\u8005\u6807\u8bc6\uff0c\u65e0\u6cd5\u4fee\u6539\u5171\u4eab\u5e93")
+    with closing(connect()) as conn, conn:
+        existing = conn.execute(
+            "SELECT owner_key FROM shared_components WHERE id = ?",
+            (component_id,),
+        ).fetchone()
+        if existing is None:
+            raise LookupError("\u5171\u4eab\u6784\u4ef6\u4e0d\u5b58\u5728")
+        if existing["owner_key"] and existing["owner_key"] != owner_key:
+            raise PermissionError("\u53ea\u6709\u4e0a\u4f20\u8005\u53ef\u4ee5\u5220\u9664\u8fd9\u4e2a\u5171\u4eab\u6784\u4ef6")
+        conn.execute("DELETE FROM shared_components WHERE id = ?", (component_id,))

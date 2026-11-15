@@ -12,6 +12,7 @@ node_modules/
 /$null
 /server/.test
 /tools/apply_patch_utf8.py
+/tools/*.patch
 data/*.db
 data/*.db-shm
 data/*.db-wal

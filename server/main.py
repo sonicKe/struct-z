@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
@@ -18,6 +18,7 @@ from .config import APP_VERSION, DB_PATH, PUBLIC_DIR, VENDOR_DIR
 from .db import (
     connect,
     create_project,
+    delete_shared_component,
     duplicate_active_project,
     get_active_project_id,
     init_db,
@@ -103,13 +104,39 @@ def activate_project(project_id: str) -> ProjectSnapshot:
 
 
 @app.get("/api/shared-components", response_model=SharedComponentList)
-def get_shared_components() -> SharedComponentList:
-    return SharedComponentList(components=list_shared_components())
+def get_shared_components(
+    owner_key: str = Header(default="", alias="X-Structz-Owner-Key"),
+) -> SharedComponentList:
+    return SharedComponentList(components=list_shared_components(owner_key))
 
 
 @app.post("/api/shared-components", response_model=SharedComponent)
-def save_shared_component(payload: SharedComponentInput) -> SharedComponent:
-    return upsert_shared_component(payload)
+def save_shared_component(
+    payload: SharedComponentInput,
+    owner_key: str = Header(default="", alias="X-Structz-Owner-Key"),
+) -> SharedComponent:
+    try:
+        return upsert_shared_component(payload, owner_key, payload.ownerName)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/shared-components/{component_id}")
+def remove_shared_component(
+    component_id: str,
+    owner_key: str = Header(default="", alias="X-Structz-Owner-Key"),
+) -> dict[str, bool]:
+    try:
+        delete_shared_component(component_id, owner_key)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"deleted": True}
 
 
 @app.get("/api/project/export")

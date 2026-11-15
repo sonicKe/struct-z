@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseBaseFile, parseCompositeFile } from '../public/js/importers.js';
+import { parseBaseFile, parseCompositeBundle, parseCompositeFile } from '../public/js/importers.js';
 
 
 test('base CSV import handles BOM, Chinese headers, quoted commas and 3-digit colors', () => {
@@ -80,4 +80,30 @@ test('composite JSON rejects unknown base references', () => {
     () => parseCompositeFile(payload, { baseStructures: [] }),
     /找不到基础结构/,
   );
+});
+
+
+test('composite bundle imports dependency bases and resolves instances by name', () => {
+  const payload = JSON.stringify({
+    format: 'structz-composite-bundle',
+    version: 1,
+    baseStructures: [
+      { name: 'Bundle beam', length: 3, width: 1, height: 1, color: 'orange', shapeType: 'box' },
+    ],
+    compositeStructures: [
+      {
+        name: 'Bundle portal',
+        instances: [
+          { name: 'Beam A', baseStructureName: 'Bundle beam', x: 0, y: 0, z: 0, rotationZ: 90 },
+        ],
+      },
+    ],
+  });
+
+  const bundle = parseCompositeBundle(payload, { baseStructures: [] });
+
+  assert.equal(bundle.bases.length, 1);
+  assert.equal(bundle.composites.length, 1);
+  assert.equal(bundle.composites[0].instances[0].baseStructureId, bundle.bases[0].id);
+  assert.equal(bundle.composites[0].instances[0].rotationZ, 90);
 });

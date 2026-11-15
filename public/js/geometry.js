@@ -301,18 +301,41 @@ export function stackItemBoxes(metric) {
 }
 
 
-export function getStackDisplay(snapshot) {
+function scaleStackBoundsZ(bounds, zScale) {
+  if (!bounds) return null;
+  return {
+    ...bounds,
+    minZ: bounds.minZ * zScale,
+    maxZ: bounds.maxZ * zScale,
+    height: bounds.height * zScale,
+    centerZ: bounds.centerZ * zScale,
+  };
+}
+
+
+export function getStackDisplay(snapshot, options = {}) {
+  const requestedScale = Number(options.zScale);
+  const zScale = Number.isFinite(requestedScale) && requestedScale > 0 ? requestedScale : 1;
   const stack = computeStack(snapshot);
   const renderItems = stack.metrics.map((metric) => {
     if (!metric.valid) return { metric, boxes: [], bounds: null };
-    const boxes = stackItemBoxes(metric);
+    const boxes = stackItemBoxes(metric).map((box) => (
+      zScale === 1
+        ? box
+        : { ...box, z: box.z * zScale, height: box.height * zScale }
+    ));
     return {
       metric,
       boxes,
       bounds: getBoxesBounds(boxes),
     };
   });
-  return { ...stack, renderItems };
+  return {
+    ...stack,
+    bounds: scaleStackBoundsZ(stack.bounds, zScale),
+    renderItems,
+    zScale,
+  };
 }
 
 

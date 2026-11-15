@@ -17,6 +17,9 @@ import server.main as main
 import server.pptx_export as pptx_export
 
 
+SHARED_HEADERS = {"X-Structz-Owner-Key": "test-owner-a"}
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     database = tmp_path / "struct-z-test.db"
@@ -130,23 +133,69 @@ def test_shared_components_are_global_and_update_by_name(client: TestClient) -> 
         "shapeType": "cylinder",
         "notes": "跨项目复用",
     }
-    created = client.post("/api/shared-components", json=component)
+    component["ownerName"] = "Tester A"
+    created = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
     assert created.status_code == 200, created.text
     assert created.json()["color"] == "#2E5B4C"
 
     component["height"] = 4.5
-    updated = client.post("/api/shared-components", json=component)
+    updated = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
     assert updated.status_code == 200, updated.text
     assert updated.json()["id"] == created.json()["id"]
 
     client.post("/api/projects", json={"name": "共享库测试项目"})
-    listing = client.get("/api/shared-components")
+    listing = client.get("/api/shared-components", headers=SHARED_HEADERS)
     assert listing.status_code == 200, listing.text
     components = listing.json()["components"]
     assert len(components) == 1
     assert components[0]["name"] == "共享圆柱"
     assert components[0]["height"] == 4.5
     assert components[0]["shapeType"] == "cylinder"
+    assert components[0]["ownerName"] == "Tester A"
+    assert components[0]["editable"] is True
+
+
+def test_shared_component_permissions_follow_the_uploader(client: TestClient) -> None:
+    component = {
+        "name": "Owner protected component",
+        "ownerName": "Alice",
+        "length": 1,
+        "width": 1,
+        "height": 1,
+        "color": "orange",
+        "shapeType": "box",
+        "notes": "",
+    }
+    alice = {"X-Structz-Owner-Key": "alice-device"}
+    bob = {"X-Structz-Owner-Key": "bob-device"}
+    created = client.post("/api/shared-components", json=component, headers=alice)
+    assert created.status_code == 200, created.text
+    assert created.json()["ownerName"] == "Alice"
+    assert created.json()["editable"] is True
+
+    bob_listing = client.get("/api/shared-components", headers=bob)
+    assert bob_listing.status_code == 200
+    assert bob_listing.json()["components"][0]["editable"] is False
+    assert bob_listing.json()["components"][0]["ownerName"] == "Alice"
+
+    component["height"] = 2
+    rejected_update = client.post("/api/shared-components", json=component, headers=bob)
+    assert rejected_update.status_code == 403
+    rejected_delete = client.delete(
+        "/api/shared-components/" + created.json()["id"],
+        headers=bob,
+    )
+    assert rejected_delete.status_code == 403
+
+    updated = client.post("/api/shared-components", json=component, headers=alice)
+    assert updated.status_code == 200
+    assert updated.json()["height"] == 2
+    deleted = client.delete(
+        "/api/shared-components/" + created.json()["id"],
+        headers=alice,
+    )
+    assert deleted.status_code == 200
+    assert client.get("/api/shared-components").json()["components"] == []
 
 
 def test_html_color_names_are_normalized_for_components_and_projects(
@@ -161,12 +210,12 @@ def test_html_color_names_are_normalized_for_components_and_projects(
         "shapeType": "box",
         "notes": "",
     }
-    created = client.post("/api/shared-components", json=component)
+    created = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
     assert created.status_code == 200, created.text
     assert created.json()["color"] == "#ADD8E6"
 
     component["color"] = "not-a-color"
-    rejected = client.post("/api/shared-components", json=component)
+    rejected = client.post("/api/shared-components", json=component, headers=SHARED_HEADERS)
     assert rejected.status_code == 422
 
     sample = load_sample(client)

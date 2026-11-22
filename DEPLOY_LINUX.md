@@ -1,5 +1,5 @@
 
-适用版本：Silicon Desk / STRUCT.Z V2.0.1
+适用版本：Silicon Desk / STRUCT.Z V2.0.2（源码同时包含 FP-POWER 2D）
 
 本文档面向在另一台机器上执行部署的人员或模型。按顺序执行即可完成源码部署、账号初始化、HTTPS 反向代理、数据持久化、备份和升级。除非特别说明，以下命令均在 Ubuntu 24.04 LTS 或 Debian 12 上以具备 `sudo` 权限的普通用户执行。
 
@@ -15,8 +15,9 @@
 - 环境变量文件：`/etc/silicon-desk.env`
 - systemd 服务：`silicon-desk.service`
 - 对外入口：Nginx + HTTPS，反向代理到 `127.0.0.1:8000`
+- Floorplan 组件：同仓库 `FP-POWER-2D/`，本机联合启动时使用 `8010`
 
-不要把 SQLite 数据库放进源码目录，也不要直接暴露 `8000`、`/var/lib/silicon-desk` 或源码目录。
+不要把 SQLite 数据库放进源码目录，也不要直接暴露 `8000`、`8010`、`/var/lib/silicon-desk` 或源码目录。本文的 systemd 与 Nginx 示例以 FP-3D 主站为基线；FP-POWER 2D 的远程访问还要求 `8000` 与 `8010` 使用同一主机名并共享 `structz_session` Cookie，建议在本机使用统一启动器，或另行配置同域反向代理后再开放。
 
 ## 2. 服务器前置条件
 
@@ -65,10 +66,10 @@ sudo install -d -o silicon-desk -g silicon-desk -m 750 /opt/silicon-desk
 
 ## 5. 获取源码
 
-从 GitHub 拉取 V2.0.1 标签：
+从 GitHub 拉取 V2.0.2 标签：
 
 ```bash
-sudo -u silicon-desk git clone --branch v2.0.1 https://github.com/sonicKe/struct-z.git /opt/silicon-desk/app
+sudo -u silicon-desk git clone --branch v2.0.2 https://github.com/sonicKe/struct-z.git /opt/silicon-desk/app
 ```
 
 如果服务器无法访问 GitHub，可先在另一台机器下载源码包，再通过 `scp` 或内部文件传输上传。最终要保证服务器上存在：
@@ -77,6 +78,8 @@ sudo -u silicon-desk git clone --branch v2.0.1 https://github.com/sonicKe/struct
 /opt/silicon-desk/app/server/main.py
 /opt/silicon-desk/app/public/index.html
 /opt/silicon-desk/app/requirements.txt
+/opt/silicon-desk/app/launch_all.py
+/opt/silicon-desk/app/FP-POWER-2D/requirements.txt
 ```
 
 确认目录所有者：
@@ -91,6 +94,7 @@ sudo chown -R silicon-desk:silicon-desk /opt/silicon-desk/app
 sudo -u silicon-desk python3 -m venv /opt/silicon-desk/venv
 sudo -u silicon-desk /opt/silicon-desk/venv/bin/pip install --upgrade pip
 sudo -u silicon-desk /opt/silicon-desk/venv/bin/pip install -r /opt/silicon-desk/app/requirements.txt
+sudo -u silicon-desk /opt/silicon-desk/venv/bin/pip install -r /opt/silicon-desk/app/FP-POWER-2D/requirements.txt
 ```
 
 验证关键依赖：
@@ -330,13 +334,14 @@ sudo systemctl start silicon-desk
 
 ## 16. 升级到新版本
 
-升级前先备份。以后发布新标签时，把 `v2.0.1` 替换成目标标签：
+升级前先备份。以后发布新标签时，把 `v2.0.2` 替换成目标标签：
 
 ```bash
 sudo systemctl stop silicon-desk
 sudo -u silicon-desk git -C /opt/silicon-desk/app fetch --all --tags
-sudo -u silicon-desk git -C /opt/silicon-desk/app checkout v2.0.1
+sudo -u silicon-desk git -C /opt/silicon-desk/app checkout v2.0.2
 sudo -u silicon-desk /opt/silicon-desk/venv/bin/pip install -r /opt/silicon-desk/app/requirements.txt
+sudo -u silicon-desk /opt/silicon-desk/venv/bin/pip install -r /opt/silicon-desk/app/FP-POWER-2D/requirements.txt
 sudo systemctl start silicon-desk
 sudo systemctl status silicon-desk --no-pager
 curl -fsS http://127.0.0.1:8000/api/health
@@ -403,7 +408,7 @@ sudo systemctl reload nginx
 可直接把下面这段任务说明和本文档一起交给执行部署的模型：
 
 ```text
-请在 Linux 服务器上按 DEPLOY_LINUX.md 部署 Silicon Desk V2.0.1。
+请在 Linux 服务器上按 DEPLOY_LINUX.md 部署 Silicon Desk V2.0.2。
 系统：Ubuntu 24.04 LTS。
 域名：desk.example.com。
 源码目录：/opt/silicon-desk/app。

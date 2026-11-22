@@ -59,6 +59,8 @@ def test_home_page_and_authentication_gate(client: TestClient) -> None:
     assert home.status_code == 200
     assert "芯片开发的小工具" in home.text
     assert "3D 堆叠" in home.text
+    assert "当前开放 2 / 4" in home.text
+    assert 'id="tool-floorplan"' in home.text
 
     unauthenticated_project = client.get("/api/project")
     assert unauthenticated_project.status_code == 401
@@ -69,7 +71,8 @@ def test_home_page_and_authentication_gate(client: TestClient) -> None:
 
     status = client.get("/api/auth/me")
     assert status.status_code == 200
-    assert status.json() == {"authenticated": False, "user": None}
+    assert status.json()["authenticated"] is False
+    assert status.json()["user"] is None
 
     restored = login(client, "a00000000", "000000")
     assert restored.status_code == 200, restored.text
@@ -77,6 +80,20 @@ def test_home_page_and_authentication_gate(client: TestClient) -> None:
     assert restored.json()["user"]["role"] == "admin"
     assert restored.json()["user"]["mustChangePassword"] is True
     assert client.get("/structz").status_code == 200
+
+
+def test_floorplan_entry_is_authenticated(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr(main, "POWER2D_URL", "http://127.0.0.1:8010/")
+    logout(client)
+
+    denied = client.get("/floorplan", follow_redirects=False)
+    assert denied.status_code == 303
+    assert denied.headers["location"] == "/?next=%2Ffloorplan"
+
+    login(client, "A00000000", "000000")
+    allowed = client.get("/floorplan", follow_redirects=False)
+    assert allowed.status_code == 303
+    assert allowed.headers["location"] == "http://127.0.0.1:8010/"
 
 
 def test_account_format_and_default_password_rules(client: TestClient) -> None:

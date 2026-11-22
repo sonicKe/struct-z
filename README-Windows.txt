@@ -1,23 +1,28 @@
-Silicon Desk / STRUCT.Z V2.0.1
+Silicon Desk / STRUCT.Z + FP-POWER 2D V2.0.2
 ========================================
 
 一个“芯片开发的小工具”本地工作台。
 主页当前提供 3D 堆叠、Floorplan、功耗、性能 4 个入口；
-3D 堆叠即 STRUCT.Z，已经可用，其余 3 个模块显示“开发中”。
+3D 堆叠（STRUCT.Z）和 Floorplan（FP-POWER 2D）已经可用，
+功耗和性能模块显示“开发中”。
 
 本版本仅发布源码，不提供新的独立 EXE。
 
-主页与 STRUCT.Z
----------------
+主页、STRUCT.Z 与 Floorplan
+---------------------------
 - 主页： http://127.0.0.1:8000/
 - STRUCT.Z： http://127.0.0.1:8000/structz
+- Floorplan： http://127.0.0.1:8010/ （从主页第二张工具卡进入）
+- 两个工具共用 FP-3D 的 structz_session 账号和登录状态。
 - 未登录访问 STRUCT.Z 时，会自动回到主页登录。
 - STRUCT.Z 顶栏左侧的“主页”可返回 Silicon Desk。
 
 快速开始（源码版）
 ------------------
 1. 安装 Python 3.11 或更高版本。
-2. 在项目目录执行： python -m pip install -r requirements.txt
+2. 在项目目录执行：
+   python -m pip install -r requirements.txt
+   python -m pip install -r FP-POWER-2D\requirements.txt
 3. 双击 start.bat，或运行： .\start.ps1
 4. 浏览器打开 http://127.0.0.1:8000/
 
@@ -38,6 +43,15 @@ Silicon Desk / STRUCT.Z V2.0.1
 - 管理员可以创建、重置和删除账号。
 - 普通用户可以登录、退出和修改自己的密码。
 - 管理员不能删除当前登录账号。
+
+V2.0.2 变更
+-----------
+- 合并发布 FP-3D / STRUCT.Z 与 FP-POWER 2D，共用统一账号和主页入口。
+- start.bat / start.ps1 同时启动 FP-3D（8000）与 FP-POWER 2D（8010）。
+- FP-POWER 2D 提供配置、Floorplan、功耗展示三个页签。
+- 支持模块功耗建模、Chip 布局、碰撞检测、层级复用、项目隔离、共享库、
+  JSON 导入导出、功耗筛选对比和 Excel 报告。
+- 两个应用继续使用原有独立数据库；升级不会清空已有 FP-3D 数据。
 
 V2.0.1 变更
 -----------
@@ -70,6 +84,7 @@ V1.5.0 起已提供、V2.0.0 继续保留
 源码运行时：
 - 中央数据库默认位于 data/stackform.db。
 - 每个账号的项目数据库默认位于 data/users/<账号>.db。
+- FP-POWER 2D 数据库默认位于 FP-POWER-2D/data/power2d.db。
 - 可通过 STACKFORM_DATA_DIR 指定整体数据目录。
 - 可通过 STACKFORM_DB 单独指定中央数据库文件。
 - 可通过 STACKFORM_USERS_DIR 单独指定用户数据库目录。
@@ -94,5 +109,5 @@ PPTX 导出
 
 版本
 ----
-产品版本：2.0.1
-发布日期：2026-11-15
+产品版本：2.0.2
+发布日期：2026-11-22

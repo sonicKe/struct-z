@@ -1,8 +1,8 @@
-# Silicon Desk / STRUCT.Z V2.0.1
+# Silicon Desk / STRUCT.Z + FP-POWER 2D V2.0.2
 
-> V2.0.1：新增完整的 Linux 生产部署指南，覆盖 systemd、Nginx、HTTPS、独立数据目录、数据迁移、备份、升级和验收；本版无运行时行为变更。
+> V2.0.2：Silicon Desk、STRUCT.Z 与 FP-POWER 2D 首次合并发布。两个工具共用账号、主页入口和联合启动器，新增二维 Floorplan、模块功耗建模、层级复用和功耗对比分析。
 
-Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提供 4 个入口：3D 堆叠、Floorplan、功耗和性能。其中 3D 堆叠即 STRUCT.Z，已经可用；其余 3 个模块标注为开发中。
+Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提供 4 个入口：3D 堆叠、Floorplan、功耗和性能。其中 3D 堆叠（STRUCT.Z）和 Floorplan（FP-POWER 2D）已经可用；功耗和性能模块仍标注为开发中。
 
 一个用于设计和展示几何结构堆叠的轻量工具，不是游戏。界面分为三个连续工作区：
 
@@ -11,6 +11,18 @@ Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提�
 3. **堆叠场**：把组合结构或基础构件放入场景，可命名、显示/隐藏、镜像和按固定角度旋转每个实例；按 X / Y 投影自动计算 Z，并可用俯视、仰视、前视、后视、左视、右视拖动或直接输入坐标。
 
 数据自动保存到服务端 SQLite。账号、登录会话和公共共享库保存在中央数据库；每个账号的项目、基础构件、组合结构和堆叠数据分别保存在独立的用户数据库文件中，账号之间不会互相看到项目。顶栏可以在多个项目之间切换、新建空白项目和另存副本；基础构件、组合结构和完整堆叠场都可以通过共享库上传、加入当前项目或下载为 JSON。当前项目可导出为完整 JSON，也可下载当前账号的 SQLite 备份。
+
+## Floorplan / FP-POWER 2D
+
+FP-POWER 2D 作为 Silicon Desk 的第二个工具，与 STRUCT.Z 一起发布：
+
+- 三个页签：**配置**、**Floorplan**、**功耗展示**。
+- 模块配置包含 X / Y 尺寸、颜色、电源域、PVT、Scenario、电流、功耗、日期、注释和可扩展 KEY-VALUE。
+- Floorplan 支持新增模块实例、坐标输入、鼠标拖动、网格吸附、碰撞回弹、多选、组合大模块和整个 Chip 复用。
+- 模块与 Chip 按项目隔离，自动保存；支持 JSON 导入导出、共享库和作者权限保护。
+- 功耗展示支持 PVT / Scenario / 电源域 / 日期筛选、同名模块合并、跨项目与跨日期比较、图表和 Excel 导出。
+- 实例标注分布在模块内部四边，支持字段选择、字号、颜色、长文本省略和悬停详情。
+- 完整说明见 [`FP-POWER-2D/README.md`](FP-POWER-2D/README.md)，需求基线见 [`FP-POWER-2D/docs/REQUIREMENTS-v1.3.md`](FP-POWER-2D/docs/REQUIREMENTS-v1.3.md)。
 
 ## 主页与账号
 
@@ -55,7 +67,7 @@ Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提�
 
 ### 发布方式
 
-V2.0.1 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含本版主页和账号系统。
+V2.0.2 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含联合主页、统一账号和 FP-POWER 2D。
 
 ### 源码运行
 
@@ -64,10 +76,11 @@ V2.0.1 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含本版�
 ```powershell
 cd D:\AI-Proj
 python -m pip install -r requirements.txt
+python -m pip install -r FP-POWER-2D\requirements.txt
 .\start.bat
 ```
 
-浏览器打开 <http://127.0.0.1:8000/>。服务启动后仍默认打开该主页；如需直接进入 STRUCT.Z，可使用 <http://127.0.0.1:8000/structz>。
+浏览器打开 <http://127.0.0.1:8000/>。`start.ps1` / `start.bat` 会同时启动 FP-3D（8000）与 FP-POWER 2D（8010）。登录后可从主页第二张卡片 **Floorplan** 进入功耗与二维布局工具；如需直接进入 STRUCT.Z，可使用 <http://127.0.0.1:8000/structz>。
 
 也可以直接双击 `start.bat`。如果系统允许执行 PowerShell 脚本，可改用 `.\start.ps1`；否则运行：
 
@@ -98,16 +111,18 @@ sudo chmod 750 /var/lib/silicon-desk /var/lib/silicon-desk/users
 export STACKFORM_DATA_DIR=/var/lib/silicon-desk
 export STACKFORM_DB=/var/lib/silicon-desk/stackform.db
 export STACKFORM_USERS_DIR=/var/lib/silicon-desk/users
-python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
+python launch_all.py
 ```
+
+Linux 生产部署还需要确保 FP-POWER 2D 的依赖已安装，并按目标网络环境配置 `FP3D_POWER2D_URL`、`POWER2D_PORT` 和反向代理；详见部署文档。
 
 生产环境建议用 systemd 或容器托管进程，并由 Nginx/Caddy 提供 HTTPS 反向代理。不要把 `data/` 或 `/var/lib/silicon-desk/` 暴露为静态目录。中央数据库包含账号和共享库，`users/` 目录包含每个账号的独立项目数据；完整备份需要同时覆盖两者并保留 SQLite 的 `-wal` / `-shm` 一致性，或使用应用提供的备份接口分别备份当前账号数据。
 
-默认端口为 `8000`。若端口被占用，启动器会自动选择后续可用端口；也可通过 `STRUCTZ_PORT` 指定端口。
+联合启动器默认使用 `8000`（FP-3D）和 `8010`（Floorplan）。可分别通过 `FP3D_PORT` 和 `POWER2D_PORT` 覆盖；若端口已有对应服务，启动器会复用，若被其他程序占用则会明确报错。
 
 ## 操作要点
 
-- 主页顶部提供登录、退出、修改密码和账号管理入口；4 个工具卡片中只有“3D 堆叠”当前可用。
+- 主页顶部提供登录、退出、修改密码和账号管理入口；4 个工具卡片中“3D 堆叠”和“Floorplan”当前可用。
 - STRUCT.Z 顶栏左侧的“主页”可返回 Silicon Desk 主页。
 - 顶栏“项目”下拉切换已保存项目；“新建”创建空白项目，“另存”将当前项目复制为新项目并切换到副本；“项目名称”输入框可直接重命名当前项目。
 - 顶栏“帮助”打开常用操作指南；右侧堆叠视图上方也提供拖动、多选等快捷提示和帮助入口。
@@ -286,5 +301,5 @@ python -m PyInstaller --noconfirm --clean StructZ.spec
 - 自动 Z 检测的是旋转后投影包围盒的重叠，允许悬挑和部分接触，不阻止碰撞。
 - 每个账号的项目数据已按独立 SQLite 文件隔离；共享库仍是服务端公共资源，所有登录用户可见，但修改和删除受上传账号限制。共享库不提供跨设备云同步。
 - 删除账号会永久删除该账号的用户数据库文件；中央数据库中的共享库条目不随账号删除。
-- Floorplan、功耗和性能模块目前只有主页入口和“开发中”状态，尚未实现功能。
+- 功耗和性能模块目前只有主页入口和“开发中”状态，尚未实现功能。
 - 目前以桌面三栏工作流为主，未单独适配手机布局。

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#111714" />
-    <title>芯片开发的小工具 / Silicon Desk V2.0.1</title>
+    <title>芯片开发的小工具 / Silicon Desk V2.0.2</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/home.css" />
   </head>
@@ -21,7 +21,7 @@
             <strong>SILICON DESK</strong>
             <span>芯片开发的小工具</span>
           </span>
-          <span class="version-pill">V2.0.1</span>
+          <span class="version-pill">V2.0.2</span>
         </a>
         <div class="header-actions">
           <span id="header-user" class="header-user" hidden></span>
@@ -90,7 +90,7 @@
               <div class="eyebrow"><span></span> TOOL MODULES</div>
               <h2 id="tools-title">选择一个工作台</h2>
             </div>
-            <span class="section-note">当前开放 1 / 4</span>
+            <span class="section-note">当前开放 2 / 4</span>
           </div>
 
           <div class="tool-grid">
@@ -107,18 +107,18 @@
               <div class="tool-footer"><span>结构 / 坐标 / 视图</span><strong>进入工作台 <i>→</i></strong></div>
             </a>
 
-            <article class="tool-card is-wip" data-tool="floorplan">
+            <a id="tool-floorplan" class="tool-card is-ready" href="/floorplan">
               <div class="tool-topline">
                 <span class="tool-index">02</span>
-                <span class="tool-status"><i></i>开发中</span>
+                <span class="tool-status is-online"><i></i>可用</span>
               </div>
               <div class="tool-icon icon-floor" aria-hidden="true">
                 <svg viewBox="0 0 64 64"><rect x="10" y="10" width="44" height="44" rx="2"/><path d="M10 30h20V10M30 30h24M30 30v24M48 10v20"/></svg>
               </div>
               <h3>Floorplan</h3>
-              <p>芯片布局与区域规划。用于整理模块边界、通道、面积和层级关系。</p>
-              <div class="tool-footer"><span>布局 / 面积 / 区域</span><strong>规划中</strong></div>
-            </article>
+              <p>模块功耗、二维 Chip 布局、碰撞检测与层级复用。与 3D 堆叠共用 Silicon Desk 账号。</p>
+              <div class="tool-footer"><span>布局 / 功耗 / 层级</span><strong>进入 →</strong></div>
+            </a>
 
             <article class="tool-card is-wip" data-tool="power">
               <div class="tool-topline">
@@ -152,7 +152,7 @@
 
       <footer class="site-footer">
         <span>SILICON DESK · 芯片开发的小工具</span>
-        <span>V2.0.1</span>
+        <span>V2.0.2</span>
       </footer>
     </div>
 

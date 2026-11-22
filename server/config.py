@@ -3,7 +3,7 @@ import os
 import sys
 
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 RESOURCE_ROOT = (
@@ -38,3 +38,10 @@ USERS_DIR = _environment_path("STACKFORM_USERS_DIR") or DATA_DIR / "users"
 
 PROJECT_ID = "main"
 SCENE_ID = "main-scene"
+
+POWER2D_URL = (
+    os.environ.get("FP3D_POWER2D_URL", "http://127.0.0.1:8010/").strip()
+    or "http://127.0.0.1:8010/"
+)
+if not POWER2D_URL.endswith("/"):
+    POWER2D_URL += "/"

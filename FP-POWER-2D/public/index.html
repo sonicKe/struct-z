@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#f4f7fb" />
+  <title>FP POWER 2D · 2D 功耗与 Floorplan</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="loginView" class="login-shell">
+    <div class="login-art" aria-hidden="true">
+      <div class="login-brandmark">
+        <span class="brand-glyph">P<sup>2</sup></span>
+        <span>FP POWER 2D</span>
+      </div>
+      <div class="art-copy">
+        <p class="eyebrow">POWER / FLOORPLAN / HIERARCHY</p>
+        <h1>把功耗关系，<br />画在二维平面上。</h1>
+        <p class="muted">模块功耗、PVT 场景、Chip Floorplan 与层级复用，集中在一个轻量工作台里。</p>
+      </div>
+      <div class="chip-art">
+        <div class="art-die art-die-a"><span>CPU</span><small>4200 × 3200 µm</small></div>
+        <div class="art-die art-die-b"><span>GPU</span><small>5200 × 3800 µm</small></div>
+        <div class="art-die art-die-c"><span>SRAM</span><small>2600 × 1800 µm</small></div>
+        <div class="art-die art-die-d"><span>NoC</span><small>3000 × 1200 µm</small></div>
+        <div class="art-grid"></div>
+      </div>
+      <div class="art-foot">
+        <span>JSON hierarchy</span>
+        <span>Private library</span>
+        <span>Shared workspace</span>
+      </div>
+    </div>
+
+    <div class="login-panel">
+      <form id="loginForm" class="login-card" autocomplete="on">
+        <div class="login-card-head">
+          <span class="mini-logo">P²</span>
+          <div>
+            <h2>登录工作台</h2>
+            <p>每份模块与 Chip 数据仅对作者可见。</p>
+          </div>
+        </div>
+        <label class="field">
+          <span>账号</span>
+          <input id="loginUsername" name="username" type="text" placeholder="A12345678" autocomplete="username" maxlength="80" required />
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="loginPassword" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" maxlength="256" required />
+        </label>
+        <button id="loginButton" class="btn btn-primary btn-block" type="submit">进入 FP POWER 2D</button>
+        <div id="loginError" class="form-error" role="alert"></div>
+        <div class="login-hint">
+          <span>首次启动管理员</span>
+          <button id="fillAdminBtn" class="text-button" type="button">A00000000 / 000000</button>
+        </div>
+      </form>
+      <p class="login-footnote">Silicon Desk 统一认证 · JSON 可迁移 · 作者权限保护</p>
+    </div>
+  </div>
+
+  <div id="appView" class="app-shell" hidden>
+    <header class="topbar">
+      <button class="brand" id="brandHomeBtn" type="button" title="回到工作台">
+        <span class="brand-glyph small">P<sup>2</sup></span>
+        <span class="brand-text"><strong>FP POWER 2D</strong><small>2D POWER WORKBENCH</small></span>
+      </button>
+      <nav class="main-nav" aria-label="主导航">
+        <button class="nav-item" data-page="settings" type="button">配置</button>
+        <button class="nav-item active" data-page="workbench" type="button">Floorplan</button>
+        <button class="nav-item" data-page="power" type="button">功耗展示</button>
+      </nav>
+      <button id="backHomeBtn" class="topbar-home-btn" type="button" title="返回 Silicon Desk 主页">← 返回主页</button>
+      <div class="topbar-right">
+        <label class="project-switcher" title="切换当前项目">
+          <span>项目</span>
+          <select id="projectSelect"></select>
+        </label>
+        <button id="newProjectBtn" class="icon-text-button" type="button" title="新建项目">＋<span>项目</span></button>
+        <button id="copyProjectBtn" class="icon-text-button" type="button" title="复制当前项目及其全部模块、Chip">⧉<span>复制</span></button>
+        <button id="projectSettingsBtn" class="icon-button" type="button" title="项目属性 / 重命名">⚙</button>
+        <label class="chip-switcher" title="切换当前 Chip">
+          <span>当前 Chip</span>
+          <select id="activeChipSelect"></select>
+        </label>
+        <button id="newChipBtn" class="icon-text-button" type="button" title="新建 Chip">＋<span>Chip</span></button>
+        <div class="user-menu">
+          <span id="userAvatar" class="avatar">A</span>
+          <div class="user-meta"><strong id="userNameLabel"></strong><small id="userRoleLabel"></small></div>
+          <button id="logoutBtn" class="icon-button" type="button" title="退出登录" aria-label="退出登录">↗</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <section id="page-workbench" class="page">
+        <div class="workspace-grid">
+          <section class="panel module-zone">
+            <div class="workspace-head">
+              <div>
+                <p class="eyebrow">MODULE WORKSPACE</p>
+                <h2>模块</h2>
+                <p class="subtle">左侧管理模块与功耗数据，编辑后自动保存；点击“＋”把模块加入右侧 Chip。</p>
+              </div>
+              <div class="button-row workspace-actions">
+                <button class="btn btn-small" data-goto="settings" type="button">基础配置</button>
+                <button id="importModuleBtn" class="btn btn-small" type="button">导入</button>
+                <button id="exportModulesBtn" class="btn btn-small" type="button">导出</button>
+                <button id="newModuleBtn" class="btn btn-small btn-primary" type="button">＋ 新建模块</button>
+              </div>
+            </div>
+            <div class="module-zone-body">
+              <aside class="module-sidebar">
+                <div class="library-controls stacked">
+                  <div class="segmented" id="moduleScopeTabs">
+                    <button class="segment active" data-scope="mine" type="button">我的</button>
+                    <button class="segment" data-scope="shared" type="button">共享</button>
+                    <button class="segment" data-scope="all" type="button">全部</button>
+                  </div>
+                  <input id="moduleSearch" class="search-input" type="search" placeholder="搜索模块…" />
+                </div>
+                <div class="module-sidebar-meta">
+                  <span id="moduleLibraryCount">0 个模块</span>
+                  <span>＋ 加入 Chip</span>
+                </div>
+                <div id="moduleList" class="module-list"></div>
+              </aside>
+              <section class="module-editor-panel">
+                <div id="moduleEditor" class="module-editor"></div>
+              </section>
+            </div>
+          </section>
+
+          <div id="workspaceSplitter" class="workspace-splitter" role="separator" aria-orientation="vertical" aria-label="调整模块与 Chip 区域宽度" title="拖动调整左右区域宽度，双击恢复默认" tabindex="0"></div>
+
+          <section class="panel chip-zone">
+            <div class="chip-zone-grid">
+              <section class="canvas-panel">
+                <div class="canvas-header">
+                  <div class="canvas-title">
+                    <div class="title-line">
+                      <p class="eyebrow">CHIP WORKSPACE</p>
+                      <h2 id="chipEditorTitle">—</h2>
+                      <span id="chipSharedBadge" class="badge shared hidden">共享只读</span>
+                      <span id="chipDirtyBadge" class="badge muted">已自动保存</span>
+                    </div>
+                    <p id="chipEditorSubtitle" class="subtle"></p>
+                  </div>
+                  <div class="canvas-actions">
+                    <button id="chipAddModuleBtn" class="btn btn-small btn-primary" type="button" title="从模块库选择模块加入 Chip">＋ 添加模块</button>
+                    <button id="chipSettingsBtn" class="btn btn-small" type="button">Chip 属性</button>
+                    <button id="saveChipAsModuleBtn" class="btn btn-small" type="button">整个 Chip 存为模块</button>
+                    <button id="chipShareBtn" class="btn btn-small" type="button">共享</button>
+                    <button id="chipImportBtn" class="btn btn-small" type="button">导入</button>
+                    <button id="chipExportBtn" class="btn btn-small" type="button">导出</button>
+                    <button id="chipDuplicateBtn" class="btn btn-small" type="button">复制</button>
+                    <button id="chipDeleteBtn" class="btn btn-small btn-danger-ghost" type="button">删除</button>
+                  </div>
+                </div>
+                <div class="canvas-toolbar">
+                  <div class="toolbar-group">
+                    <button id="zoomOutBtn" class="icon-button" type="button" title="缩小">−</button>
+                    <span id="zoomLabel" class="zoom-label">100%</span>
+                    <button id="zoomInBtn" class="icon-button" type="button" title="放大">＋</button>
+                    <button id="zoomFitBtn" class="btn btn-small" type="button">适应</button>
+                  </div>
+                  <div class="toolbar-group label-tools">
+                    <label class="toggle-line"><input id="showInstanceLabels" type="checkbox" checked /> 标注</label>
+                    <label class="toggle-line"><input id="showInstanceDimensions" type="checkbox" checked /> 尺寸</label>
+                    <label class="inline-field">字号<input id="instanceLabelSize" type="number" min="9" max="28" step="1" value="13" aria-label="实例标注字号" /></label>
+                    <label class="inline-field color-inline-field">颜色<input id="instanceLabelColor" type="color" value="#0F172A" aria-label="实例标注颜色" /></label>
+                    <details class="display-fields-menu">
+                      <summary class="btn btn-small">显示字段</summary>
+                      <div id="floorplanDisplayFields" class="display-field-popover"></div>
+                    </details>
+                  </div>
+                  <div class="toolbar-group selection-tools">
+                    <span id="selectionCount" class="selection-count">未选择</span>
+                    <button id="selectAllBtn" class="text-button" type="button">全选</button>
+                    <button id="saveSelectionBtn" class="btn btn-small btn-primary" type="button" disabled>所选存为大模块</button>
+                  </div>
+                  <div class="toolbar-group">
+                    <label class="toggle-line"><input id="snapToggle" type="checkbox" checked /> 吸附网格</label>
+                  </div>
+                </div>
+                <div class="canvas-viewport" id="chipViewport">
+                  <div class="canvas-empty" id="chipCanvasEmpty" hidden>
+                    <span class="empty-orbit">＋</span>
+                    <h3>从左侧添加第一个模块</h3>
+                    <p>也可以载入示例数据快速体验。</p>
+                    <button id="loadSampleFromChipBtn" class="btn btn-primary" type="button">载入示例</button>
+                  </div>
+                  <div id="chipStage" class="chip-stage" tabindex="0" aria-label="Chip Floorplan 画布"></div>
+                </div>
+                <div class="canvas-footer">
+                  <span>拖动模块调整位置 · 重叠自动回弹 · Ctrl / Shift 点击多选 · 空白处拖拽框选 · Alt 临时关闭网格吸附</span>
+                  <span id="canvasCursorLabel" class="mono">x — / y —</span>
+                </div>
+              </section>
+
+              <aside class="chip-inspector-panel">
+                <div class="panel-head compact">
+                  <div>
+                    <p class="eyebrow">INSPECTOR</p>
+                    <h2>属性</h2>
+                  </div>
+                  <span id="inspectorSelectedBadge" class="count-pill">0</span>
+                </div>
+                <div id="instanceInspector" class="inspector-body"></div>
+                <div class="layer-section">
+                  <div class="layer-head"><h3>实例列表</h3><span id="layerCount" class="subtle"></span></div>
+                  <div id="layerList" class="layer-list"></div>
+                </div>
+              </aside>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section id="page-power" class="page" hidden>
+        <div class="power-page">
+          <section class="panel power-hero">
+            <div class="power-hero-copy">
+              <p class="eyebrow">POWER SHOWCASE</p>
+              <h2>功耗分析工作台</h2>
+              <p id="powerPageSubtitle" class="subtle">单项目查看 Chip Floorplan，或跨项目、跨日期对齐比较同名模块。</p>
+            </div>
+            <div class="power-hero-actions">
+              <div class="segmented power-mode-tabs" id="powerModeTabs" aria-label="功耗展示模式">
+                <button class="segment active" data-power-mode="single" type="button">单项目</button>
+                <button class="segment" data-power-mode="compare" type="button">多项目对比</button>
+              </div>
+              <button id="powerExportBtn" class="btn btn-primary" type="button">导出 Excel</button>
+            </div>
+          </section>
+
+          <section class="panel power-filter-panel" aria-labelledby="powerFilterTitle">
+            <div class="power-filter-head">
+              <div>
+                <p class="eyebrow">FILTERS</p>
+                <h3 id="powerFilterTitle">筛选条件</h3>
+              </div>
+              <label class="toggle-line"><input id="powerShowDomains" type="checkbox" checked /> 显示电源域明细</label>
+            </div>
+            <div class="power-filter-grid">
+              <label class="field"><span>PVT</span><select id="powerFilterPvt" aria-label="筛选 PVT"></select></label>
+              <label class="field"><span>Scenario</span><select id="powerFilterScenario" aria-label="筛选 Scenario"></select></label>
+              <label class="field"><span>电源域</span><select id="powerFilterDomain" aria-label="筛选电源域"></select></label>
+              <label class="field" id="powerSingleDateField"><span>日期</span><select id="powerFilterDate" aria-label="筛选日期"></select></label>
+            </div>
+            <div id="powerCompareControls" class="power-compare-controls" hidden>
+              <div class="compare-control-block">
+                <div class="compare-control-label"><strong>比较项目</strong><small>同名模块按名称对齐，仍保留项目来源</small></div>
+                <div id="powerCompareProjects" class="filter-chip-list"></div>
+              </div>
+              <div class="compare-control-block">
+                <div class="compare-control-label"><strong>目标日期</strong><small>每个模块优先取该日期之前最近的数据；没有则向后回退并提示</small></div>
+                <div id="powerCompareDates" class="filter-chip-list"></div>
+              </div>
+              <p id="powerCompareHint" class="subtle compare-hint"></p>
+            </div>
+            <div class="power-custom-filter">
+              <div class="power-custom-filter-label">
+                <strong>扩展字段</strong>
+                <small>勾选后作为附加列展示，并随 Excel 一起导出</small>
+              </div>
+              <div id="powerCustomFilters" class="filter-chip-list"></div>
+            </div>
+          </section>
+
+          <div id="powerSingleView" class="power-view-stack">
+            <section id="powerStats" class="power-stat-grid" aria-label="功耗统计摘要"></section>
+
+            <section class="panel power-floorplan-panel" id="powerFloorplanPanel">
+              <div class="power-results-head">
+                <div>
+                  <p class="eyebrow">POWER FLOORPLAN</p>
+                  <h3>只读功耗 Floorplan</h3>
+                  <p id="powerFloorplanHint" class="subtle"></p>
+                </div>
+                <div class="power-floorplan-actions">
+                  <label class="field compact-field"><span>标注</span>
+                    <select id="powerFloorplanMetric" aria-label="Floorplan 标注指标">
+                      <option value="peak">单实例功耗</option>
+                      <option value="density">功耗密度</option>
+                    </select>
+                  </label>
+                  <label class="toggle-line"><input id="powerFloorplanHeat" type="checkbox" checked /> 热力着色</label>
+                  <details class="display-fields-menu">
+                    <summary class="btn btn-small">显示字段</summary>
+                    <div id="powerDisplayFields" class="display-field-popover"></div>
+                  </details>
+                </div>
+              </div>
+              <div id="powerFloorplanSummary" class="power-floorplan-summary"></div>
+              <div id="powerFloorplanStage" class="power-floorplan-stage"></div>
+            </section>
+
+            <section class="panel power-results-panel">
+              <div class="power-results-head">
+                <div>
+                  <p class="eyebrow">FILTERED POWER</p>
+                  <h3>功耗明细汇总</h3>
+                  <p id="powerResultHint" class="subtle"></p>
+                </div>
+                <span id="powerResultCount" class="badge accent">0 组</span>
+              </div>
+              <div id="powerResultTable" class="power-results-body"></div>
+            </section>
+          </div>
+
+          <div id="powerCompareView" class="power-view-stack" hidden>
+            <section id="powerCompareStats" class="power-stat-grid" aria-label="对比统计摘要"></section>
+            <section class="panel power-results-panel">
+              <div class="power-results-head">
+                <div>
+                  <p class="eyebrow">CROSS-PROJECT MATRIX</p>
+                  <h3>同名模块对比</h3>
+                  <p id="powerCompareTableHint" class="subtle"></p>
+                </div>
+                <span id="powerCompareResultCount" class="badge accent">0 行</span>
+              </div>
+              <div id="powerCompareTable" class="power-results-body"></div>
+            </section>
+            <section class="panel power-chart-panel">
+              <div class="power-results-head">
+                <div>
+                  <p class="eyebrow">CHART VIEW</p>
+                  <h3>对比图表</h3>
+                  <p id="powerChartHint" class="subtle"></p>
+                </div>
+                <div class="segmented chart-type-tabs" id="powerChartTypeTabs">
+                  <button class="segment active" data-chart-type="bar" type="button">柱状</button>
+                  <button class="segment" data-chart-type="stacked" type="button">电源域堆叠</button>
+                  <button class="segment" data-chart-type="line" type="button">趋势</button>
+                  <button class="segment" data-chart-type="pie" type="button">占比</button>
+                </div>
+              </div>
+              <div id="powerCompareChart" class="power-chart-body"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-settings" class="page" hidden>
+        <div class="settings-grid">
+          <section class="panel config-global-notice">
+            <div>
+              <p class="eyebrow">GLOBAL CONFIGURATION</p>
+              <h2>全局共享配置</h2>
+              <p id="configPermissionHint" class="subtle">电源域、PVT、Scenario 与扩展字段由所有项目共享；仅管理员可编辑。</p>
+            </div>
+            <span id="configPermissionBadge" class="badge accent">只读</span>
+          </section>
+          <section class="panel settings-card base-config-card">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">POWER BASICS</p>
+                <h2>电源域</h2>
+                <p class="subtle">默认 VDD / 0.80 V。模块会从这里选择电源域并继承固定电压。</p>
+              </div>
+              <button class="btn btn-small btn-primary" data-config-add="domain" type="button">＋ 新增</button>
+            </div>
+            <div id="configDomainList" class="config-option-list"></div>
+          </section>
+
+          <section class="panel settings-card base-config-card">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">PVT PROFILES</p>
+                <h2>PVT</h2>
+                <p class="subtle">默认 TT_NV_85C。可维护多个工艺角、电压和温度组合。</p>
+              </div>
+              <button class="btn btn-small btn-primary" data-config-add="pvt" type="button">＋ 新增</button>
+            </div>
+            <div id="configPvtList" class="config-option-list"></div>
+          </section>
+
+          <section class="panel settings-card base-config-card">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">WORKLOAD SCENARIOS</p>
+                <h2>Scenario</h2>
+                <p class="subtle">默认 READ / WRITE / IDLE，可按项目继续扩展。</p>
+              </div>
+              <button class="btn btn-small btn-primary" data-config-add="scenario" type="button">＋ 新增</button>
+            </div>
+            <div id="configScenarioList" class="config-option-list"></div>
+          </section>
+
+          <section class="panel settings-card">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">POWER KEY SCHEMA</p>
+                <h2>扩展字段</h2>
+                <p class="subtle">KEY 只在这里维护；模块编辑器中只能填写对应的 VALUE。</p>
+              </div>
+              <button id="newPropertyKeyBtn" class="btn btn-small btn-primary" type="button">＋ 新增字段</button>
+            </div>
+            <div id="propertyKeyList" class="key-list"></div>
+          </section>
+
+          <section class="panel settings-card" hidden>
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">ACCOUNT</p>
+                <h2>我的账号</h2>
+              </div>
+            </div>
+            <div id="accountCard" class="settings-form"></div>
+          </section>
+
+          <section class="panel settings-card" id="adminCard" hidden>
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">ADMIN</p>
+                <h2>账号管理</h2>
+                <p class="subtle">本地账号默认密码为账号后 6 位。</p>
+              </div>
+              <button id="createUserBtn" class="btn btn-small" type="button">＋ 创建账号</button>
+            </div>
+            <div id="adminUserList" class="user-list"></div>
+          </section>
+
+          <section class="panel settings-card integration-card">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">SILICON DESK ACCOUNT</p>
+                <h2>FP-3D 统一账户</h2>
+                <p class="subtle">本工具已挂载到 Silicon Desk 主页的第二项工具：Floorplan。</p>
+              </div>
+              <span class="badge accent">CONNECTED</span>
+            </div>
+            <div class="integration-body">
+              <div class="integration-step"><span>01</span><div><strong>身份来源</strong><p>直接校验 FP-3D 的 <code>structz_session</code>，账号和密码只在 Silicon Desk 中维护。</p></div></div>
+              <div class="integration-step"><span>02</span><div><strong>权限同步</strong><p>FP-3D 管理员自动获得全局配置权限；每个用户的模块、Chip 和项目仍然独立。</p></div></div>
+              <div class="integration-step"><span>03</span><div><strong>统一启动</strong><p>在 Silicon Desk 根目录运行 <code>.\\start.ps1</code>，会同时启动 8000 端口主页和 8010 端口 Floorplan。</p></div></div>
+            </div>
+            <div class="code-snippet">POWER2D_AUTH_MODE=fp3d<br />POWER2D_FP3D_DB=..\\data\\stackform.db<br />POWER2D_FP3D_HOME_URL=http://127.0.0.1:8000/</div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <input id="moduleImportFile" type="file" accept="application/json,.json" hidden />
+  <input id="chipImportFile" type="file" accept="application/json,.json" hidden />
+  <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+  <dialog id="appDialog" class="app-dialog">
+    <form method="dialog" class="dialog-shell">
+      <div class="dialog-head">
+        <div><p class="eyebrow" id="dialogEyebrow">DIALOG</p><h2 id="dialogTitle">标题</h2></div>
+        <button class="icon-button" value="cancel" type="submit" aria-label="关闭">×</button>
+      </div>
+      <div id="dialogBody" class="dialog-body"></div>
+      <div id="dialogFooter" class="dialog-footer"></div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

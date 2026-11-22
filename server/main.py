@@ -7,14 +7,15 @@ import tempfile
 from contextlib import asynccontextmanager, closing
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import uvicorn
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from .config import APP_VERSION, DB_PATH, PUBLIC_DIR, USERS_DIR, VENDOR_DIR
+from .config import APP_VERSION, DB_PATH, POWER2D_URL, PUBLIC_DIR, USERS_DIR, VENDOR_DIR
 from .auth import (
     AccountList,
     AccountSecret,
@@ -87,9 +88,27 @@ class NoCacheStaticFiles(StaticFiles):
         return response
 
 
+def _floorplan_redirect_url(request: Request) -> str:
+    parts = urlsplit(POWER2D_URL)
+    request_host = request.url.hostname
+    local_hosts = {"127.0.0.1", "localhost"}
+    if request_host in local_hosts and parts.hostname in local_hosts:
+        netloc = request_host
+        if parts.port:
+            netloc = f"{netloc}:{parts.port}"
+        parts = parts._replace(netloc=netloc)
+    return urlunsplit(parts)
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "database": str(DB_PATH), "users": str(USERS_DIR)}
+    return {
+        "status": "ok",
+        "app": "Silicon Desk",
+        "database": str(DB_PATH),
+        "users": str(USERS_DIR),
+        "floorplan": POWER2D_URL,
+    }
 
 
 @app.get("/", include_in_schema=False)
@@ -116,6 +135,17 @@ def structz_page(
         PUBLIC_DIR / "index.html",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@app.get("/floorplan", include_in_schema=False)
+@app.get("/floorplan/", include_in_schema=False)
+def floorplan_page(
+    request: Request,
+    session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> Response:
+    if user_for_token(session_token) is None:
+        return RedirectResponse("/?next=%2Ffloorplan", status_code=303)
+    return RedirectResponse(_floorplan_redirect_url(request), status_code=303)
 
 
 @app.post("/api/auth/login", response_model=AuthStatus)

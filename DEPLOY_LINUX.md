@@ -1,5 +1,5 @@
 
-适用版本：Silicon Desk / STRUCT.Z V2.0.2（源码同时包含 FP-POWER 2D）
+适用版本：Silicon Desk / STRUCT.Z V2.1.0（源码同时包含 FP-POWER 2D）
 
 本文档面向在另一台机器上执行部署的人员或模型。按顺序执行即可完成源码部署、账号初始化、HTTPS 反向代理、数据持久化、备份和升级。除非特别说明，以下命令均在 Ubuntu 24.04 LTS 或 Debian 12 上以具备 `sudo` 权限的普通用户执行。
 
@@ -23,7 +23,7 @@
 
 - Ubuntu 24.04 LTS、Debian 12 或同等级 Linux 发行版。
 - Python 3.11 或更高版本。
-- 至少 1 GB 可用内存；如果长期保留大量 PPTX 导出任务，建议 2 GB 以上。
+- 至少 2 GB 可用内存；慢速 GIF 最高会合成 216 帧 1200 × 1200 图片，建议保留 2 GB 以上并避免多人同时导出。
 - 一个可解析到服务器公网 IP 的域名，例如 `desk.example.com`。
 - 云服务器安全组或本机防火墙放行 `80` 和 `443`；SSH 端口保持可用。
 
@@ -66,10 +66,10 @@ sudo install -d -o silicon-desk -g silicon-desk -m 750 /opt/silicon-desk
 
 ## 5. 获取源码
 
-从 GitHub 拉取 V2.0.2 标签：
+从 GitHub 拉取 V2.1.0 标签：
 
 ```bash
-sudo -u silicon-desk git clone --branch v2.0.2 https://github.com/sonicKe/struct-z.git /opt/silicon-desk/app
+sudo -u silicon-desk git clone --branch v2.1.0 https://github.com/sonicKe/struct-z.git /opt/silicon-desk/app
 ```
 
 如果服务器无法访问 GitHub，可先在另一台机器下载源码包，再通过 `scp` 或内部文件传输上传。最终要保证服务器上存在：
@@ -206,7 +206,7 @@ server {
     listen [::]:80;
     server_name desk.example.com;
 
-    client_max_body_size 64m;
+    client_max_body_size 256m;
 
     location / {
         proxy_pass http://127.0.0.1:8000;
@@ -215,8 +215,8 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 180s;
-        proxy_send_timeout 180s;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
     }
 }
 ```
@@ -334,12 +334,12 @@ sudo systemctl start silicon-desk
 
 ## 16. 升级到新版本
 
-升级前先备份。以后发布新标签时，把 `v2.0.2` 替换成目标标签：
+升级前先备份。以后发布新标签时，把 `v2.1.0` 替换成目标标签：
 
 ```bash
 sudo systemctl stop silicon-desk
 sudo -u silicon-desk git -C /opt/silicon-desk/app fetch --all --tags
-sudo -u silicon-desk git -C /opt/silicon-desk/app checkout v2.0.2
+sudo -u silicon-desk git -C /opt/silicon-desk/app checkout v2.1.0
 sudo -u silicon-desk /opt/silicon-desk/venv/bin/pip install -r /opt/silicon-desk/app/requirements.txt
 sudo -u silicon-desk /opt/silicon-desk/venv/bin/pip install -r /opt/silicon-desk/app/FP-POWER-2D/requirements.txt
 sudo systemctl start silicon-desk
@@ -382,9 +382,9 @@ sudo ss -ltnp '( sport = :8000 )'
 
 确认占用进程后再停止或修改服务端口。若修改端口，Nginx 的 `proxy_pass` 必须同步更新。
 
-### Nginx 上传 PPTX 图片时报 413
+### Nginx 上传 PPTX / GIF 图片时报 413
 
-确认 Nginx 配置中有 `client_max_body_size 64m;`，修改后执行：
+确认 Nginx 配置中有 `client_max_body_size 256m;`。慢速 GIF（0.25× 为 216 帧）的上传体积明显大于普通截图，建议直接保留 256m。修改后执行：
 
 ```bash
 sudo nginx -t
@@ -408,7 +408,7 @@ sudo systemctl reload nginx
 可直接把下面这段任务说明和本文档一起交给执行部署的模型：
 
 ```text
-请在 Linux 服务器上按 DEPLOY_LINUX.md 部署 Silicon Desk V2.0.2。
+请在 Linux 服务器上按 DEPLOY_LINUX.md 部署 Silicon Desk V2.1.0。
 系统：Ubuntu 24.04 LTS。
 域名：desk.example.com。
 源码目录：/opt/silicon-desk/app。

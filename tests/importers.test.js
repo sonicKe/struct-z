@@ -43,6 +43,38 @@ test('base CSV import accepts HTML color names', () => {
 });
 
 
+test('base import maps wirebond aliases to the wirebond shape', () => {
+  const csv = 'name,length,width,height,color,shapeType\nBond A,3.2,0.08,0.9,orange,键合线\nBond B,2.4,0.05,0.7,#D8A23B,bondwire\n';
+  const bases = parseBaseFile(csv, 'wirebonds.csv', { baseStructures: [] });
+
+  assert.deepEqual(bases.map((base) => base.shapeType), ['wirebond', 'wirebond']);
+});
+
+
+test('base import reads flat and nested wirebond endpoints', () => {
+  const csv = 'name,length,width,height,color,shapeType,wireStartX,wireStartY,wireStartZ,wireEndX,wireEndY,wireEndZ\nBond A,3.2,0.08,0.9,orange,wirebond,-1.2,-0.4,0.1,1.4,0.6,0.25\n';
+  const [base] = parseBaseFile(csv, 'wirebonds.csv', { baseStructures: [] });
+  assert.deepEqual(base.wireStart, { x: -1.2, y: -0.4, z: 0.1 });
+  assert.deepEqual(base.wireEnd, { x: 1.4, y: 0.6, z: 0.25 });
+
+  const json = JSON.stringify({
+    baseStructures: [{
+      name: 'Bond JSON',
+      length: 2,
+      width: 0.06,
+      height: 0.5,
+      color: '#D8A23B',
+      shapeType: 'wirebond',
+      wireStart: { x: -0.7, y: -0.2, z: 0 },
+      wireEnd: { x: 0.8, y: 0.3, z: 0.4 },
+    }],
+  });
+  const [fromJson] = parseBaseFile(json, 'wirebonds.json', { baseStructures: [] });
+  assert.deepEqual(fromJson.wireStart, { x: -0.7, y: -0.2, z: 0 });
+  assert.deepEqual(fromJson.wireEnd, { x: 0.8, y: 0.3, z: 0.4 });
+});
+
+
 test('composite JSON resolves base names and numeric instance coordinates', () => {
   const snapshot = {
     baseStructures: [

@@ -243,6 +243,34 @@ export async function downloadStackViewsPptx(payload) {
 }
 
 
+export async function downloadRotationGif(payload) {
+  const response = await fetch(`${API}/project/export/rotate.gif`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const message = await responseErrorMessage(
+      response,
+      `生成旋转 GIF 失败 (${response.status})`,
+    );
+    throw new Error(message);
+  }
+
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || 'struct-z-rotation.gif';
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+
 export function downloadDatabase() {
   window.location.href = `${API}/database`;
 }

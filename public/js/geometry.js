@@ -10,7 +10,7 @@ export const PALETTE = [
 ];
 
 export const EPSILON = 1e-6;
-export const BASE_SHAPE_TYPES = ['box', 'sphere', 'cylinder'];
+export const BASE_SHAPE_TYPES = ['box', 'sphere', 'cylinder', 'wirebond'];
 
 
 export function newId(prefix = 'obj') {
@@ -54,17 +54,149 @@ export function rotatedExtents(length, width, rotationZ) {
 }
 
 
+function wireNumber(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+
+function rotatedBoundsExtents(localBounds, rotationZ) {
+  const angle = ((Number(rotationZ) || 0) * Math.PI) / 180;
+  const corners = [
+    [localBounds.minX, localBounds.minY],
+    [localBounds.maxX, localBounds.minY],
+    [localBounds.maxX, localBounds.maxY],
+    [localBounds.minX, localBounds.maxY],
+  ];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of corners) {
+    const point = rotatePoint(x, y, angle);
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  return { width: maxX - minX, depth: maxY - minY };
+}
+
+
+export function getWireBondLayout(base, options = {}) {
+  const length = Math.max(0.001, wireNumber(base?.length, 3.2));
+  const diameter = Math.max(
+    0.001,
+    wireNumber(options.diameter ?? base?.wireDiameter ?? base?.width, 0.08),
+  );
+  const radius = diameter / 2;
+  const hasStart = base?.wireStart && Number.isFinite(Number(base.wireStart.x));
+  const hasEnd = base?.wireEnd && Number.isFinite(Number(base.wireEnd.x));
+  const rawRise = wireNumber(options.rise ?? base?.wireRise ?? base?.height, 0.9);
+  // Legacy wires had no endpoint fields and used height as the complete Z envelope.
+  const rise = Math.max(0, hasStart && hasEnd ? rawRise : rawRise - diameter);
+  const defaultStart = {
+    x: -Math.max(0, length / 2 - radius),
+    y: 0,
+    z: 0,
+  };
+  const defaultEnd = {
+    x: Math.max(0, length / 2 - radius),
+    y: 0,
+    z: 0,
+  };
+  const start = hasStart
+    ? {
+        x: wireNumber(base.wireStart.x),
+        y: wireNumber(base.wireStart.y),
+        z: Math.max(0, wireNumber(base.wireStart.z)),
+      }
+    : defaultStart;
+  const end = hasEnd
+    ? {
+        x: wireNumber(base.wireEnd.x),
+        y: wireNumber(base.wireEnd.y),
+        z: Math.max(0, wireNumber(base.wireEnd.z)),
+      }
+    : defaultEnd;
+  const mirrorX = options.mirrorX ? -1 : 1;
+  const mirrorY = options.mirrorY ? -1 : 1;
+  const reflect = (point) => ({
+    x: point.x * mirrorX,
+    y: point.y * mirrorY,
+    z: point.z,
+  });
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const centerline = (t, lift = 0) => ({
+    x: lerp(start.x, end.x, t) * mirrorX,
+    y: lerp(start.y, end.y, t) * mirrorY,
+    z: lerp(start.z, end.z, t) + radius + lift,
+  });
+  const points = [
+    centerline(0),
+    centerline(0.25, rise * 0.76),
+    centerline(0.5, rise),
+    centerline(0.75, rise * 0.76),
+    centerline(1),
+  ];
+  const controlXs = points.map((point) => point.x);
+  const controlYs = points.map((point) => point.y);
+  const controlZs = points.map((point) => point.z);
+  const localBounds = {
+    minX: Math.min(...controlXs) - radius,
+    maxX: Math.max(...controlXs) + radius,
+    minY: Math.min(...controlYs) - radius,
+    maxY: Math.max(...controlYs) + radius,
+    minZ: Math.min(start.z, end.z),
+    maxZ: Math.max(...controlZs) + radius,
+  };
+  return {
+    start: reflect(start),
+    end: reflect(end),
+    rawStart: start,
+    rawEnd: end,
+    diameter,
+    radius,
+    rise,
+    points,
+    localBounds,
+    width: localBounds.maxX - localBounds.minX,
+    depth: localBounds.maxY - localBounds.minY,
+    height: localBounds.maxZ - localBounds.minZ,
+  };
+}
+
+
 export function baseToBox(base, instance) {
-  const extents = rotatedExtents(base.length, base.width, instance.rotationZ);
+  const shapeType = BASE_SHAPE_TYPES.includes(base.shapeType) ? base.shapeType : 'box';
+  const defaultLocalBounds = {
+    minX: -base.length / 2,
+    maxX: base.length / 2,
+    minY: -base.width / 2,
+    maxY: base.width / 2,
+    minZ: 0,
+    maxZ: base.height,
+  };
+  const wireLayout = shapeType === 'wirebond' ? getWireBondLayout(base) : null;
+  const localBounds = wireLayout?.localBounds || defaultLocalBounds;
+  const displayLength = wireLayout ? wireLayout.width : base.length;
+  const displayWidth = wireLayout ? wireLayout.depth : base.width;
+  const displayHeight = wireLayout ? wireLayout.height : base.height;
+  const extents = rotatedBoundsExtents(localBounds, instance.rotationZ);
   return {
     id: instance.id,
     name: instance.name,
     baseStructureId: base.id,
     baseName: base.name,
-    length: base.length,
-    width: base.width,
-    height: base.height,
-    shapeType: BASE_SHAPE_TYPES.includes(base.shapeType) ? base.shapeType : 'box',
+    length: displayLength,
+    width: displayWidth,
+    height: displayHeight,
+    shapeType,
+    localBounds,
+    wireStart: wireLayout?.rawStart || null,
+    wireEnd: wireLayout?.rawEnd || null,
+    wireDiameter: wireLayout?.diameter || null,
+    wireRise: wireLayout?.rise || null,
     x: Number(instance.x) || 0,
     y: Number(instance.y) || 0,
     z: Number(instance.z) || 0,
@@ -109,14 +241,34 @@ export function getBoxesBounds(boxes) {
   let maxZ = -Infinity;
 
   for (const box of boxes) {
-    const halfX = box.extents.x / 2;
-    const halfY = box.extents.y / 2;
-    minX = Math.min(minX, box.x - halfX);
-    maxX = Math.max(maxX, box.x + halfX);
-    minY = Math.min(minY, box.y - halfY);
-    maxY = Math.max(maxY, box.y + halfY);
-    minZ = Math.min(minZ, box.z);
-    maxZ = Math.max(maxZ, box.z + box.height);
+    const localBounds = box.localBounds || {
+      minX: -box.length / 2,
+      maxX: box.length / 2,
+      minY: -box.width / 2,
+      maxY: box.width / 2,
+      minZ: 0,
+      maxZ: box.height,
+    };
+    const mirrorX = box.mirrorX ? -1 : 1;
+    const mirrorY = box.mirrorY ? -1 : 1;
+    const angle = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
+    const corners = [
+      [localBounds.minX * mirrorX, localBounds.minY * mirrorY],
+      [localBounds.maxX * mirrorX, localBounds.minY * mirrorY],
+      [localBounds.maxX * mirrorX, localBounds.maxY * mirrorY],
+      [localBounds.minX * mirrorX, localBounds.maxY * mirrorY],
+    ];
+    for (const [localX, localY] of corners) {
+      const point = rotatePoint(localX, localY, angle);
+      minX = Math.min(minX, box.x + point.x);
+      maxX = Math.max(maxX, box.x + point.x);
+      minY = Math.min(minY, box.y + point.y);
+      maxY = Math.max(maxY, box.y + point.y);
+    }
+    const localMinZ = Number.isFinite(localBounds.minZ) ? localBounds.minZ : 0;
+    const localMaxZ = Number.isFinite(localBounds.maxZ) ? localBounds.maxZ : box.height;
+    minZ = Math.min(minZ, box.z + localMinZ);
+    maxZ = Math.max(maxZ, box.z + localMaxZ);
   }
 
   return {
@@ -206,14 +358,15 @@ export function computeStack(snapshot) {
     const bounds = design.bounds;
     const footprint = rotatedFootprint(bounds, item.rotationZ);
     const height = bounds.height;
-    const overlapping = placed.filter((entry) => {
+    const freePlacement = item.freePlacement === true;
+    const overlapping = freePlacement ? [] : placed.filter((entry) => {
       const dx = Math.abs(entry.x - Number(item.x || 0));
       const dy = Math.abs(entry.y - Number(item.y || 0));
       return dx < (entry.width + footprint.width) / 2 - EPSILON && dy < (entry.depth + footprint.depth) / 2 - EPSILON;
     });
 
     let z;
-    if (scene.autoStackZ) {
+    if (scene.autoStackZ && !freePlacement) {
       const overlappingTop = overlapping.length
         ? Math.max(...overlapping.map((entry) => entry.topZ))
         : Number(scene.baseZ) || 0;
@@ -235,11 +388,12 @@ export function computeStack(snapshot) {
       y: Number(item.y) || 0,
       z,
       topZ: z + height,
+      freePlacement,
       supported: overlapping.length > 0,
       overlapCount: overlapping.length,
       overlapTop: overlapping.length ? Math.max(...overlapping.map((entry) => entry.topZ)) : Number(scene.baseZ) || 0,
     };
-    placed.push(metric);
+    if (!freePlacement) placed.push(metric);
     metrics.push(metric);
   }
 
@@ -296,6 +450,8 @@ export function stackItemBoxes(metric) {
       y: metric.y + ry,
       z: metric.z + relZ,
       rotationZ: box.rotationZ * mirroredRotation + (Number(item.rotationZ) || 0),
+      mirrorX: item.mirrorX ? !box.mirrorX : Boolean(box.mirrorX),
+      mirrorY: item.mirrorY ? !box.mirrorY : Boolean(box.mirrorY),
     };
   });
 }

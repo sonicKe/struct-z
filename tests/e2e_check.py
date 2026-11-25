@@ -14,6 +14,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 
@@ -157,8 +158,8 @@ def main() -> None:
             page.goto(f"{base_url}/structz", wait_until="networkidle")
             assert page.url == f"{base_url}/?next=%2Fstructz", page.url
             assert page.locator(".tool-card").count() == 4
-            assert page.locator(".tool-card.is-ready").count() == 1
-            assert page.locator(".tool-card.is-wip").count() == 3
+            assert page.locator(".tool-card.is-ready").count() == 2
+            assert page.locator(".tool-card.is-wip").count() == 2
             assert page.locator("#tool-structz").get_attribute("href") == "/structz"
             assert page.locator("#tools-section").is_hidden()
             assert page.locator("#login-form").is_visible()
@@ -178,7 +179,7 @@ def main() -> None:
             assert page.locator("#admin-panel-btn").is_visible()
             assert page.locator("#tools-section").is_visible()
             assert page.locator(".tool-card").first.is_visible()
-            icon_box = page.locator(".tool-card.is-ready .tool-icon").bounding_box()
+            icon_box = page.locator(".tool-card.is-ready .tool-icon").first.bounding_box()
             assert icon_box and icon_box["width"] >= 70 and icon_box["height"] >= 70, icon_box
             assert page.evaluate(
                 "() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"
@@ -439,6 +440,57 @@ def main() -> None:
                 "geometryType": "SphereGeometry",
                 "meshShapeType": "sphere",
             }, sphere_shape
+
+            page.locator('[data-base-field="shapeType"]').select_option("wirebond")
+            page.wait_for_timeout(500)
+            wirebond_shape = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const base = app.snapshot.baseStructures.find((item) => item.id === app.ui.baseId);
+                  const mesh = window.__STRUCTZ__.stages.base.content.children[0]
+                    .children.find((child) => child.isMesh);
+                  return {
+                    shapeType: base.shapeType,
+                    geometryType: mesh.geometry.type,
+                    meshShapeType: mesh.userData.shapeType,
+                    cardText: document.querySelector('[data-base-id] .object-copy span').textContent,
+                  };
+                }
+                """
+            )
+            assert wirebond_shape["shapeType"] == "wirebond", wirebond_shape
+            assert wirebond_shape["geometryType"] == "TubeGeometry", wirebond_shape
+            assert wirebond_shape["meshShapeType"] == "wirebond", wirebond_shape
+            assert wirebond_shape["cardText"].startswith("键合线"), wirebond_shape
+            assert page.locator('[data-wire-point][data-wire-axis]').count() == 6
+            page.locator('[data-wire-point="start"][data-wire-axis="x"]').fill("-1.35")
+            page.locator('[data-wire-point="start"][data-wire-axis="y"]').fill("0.3")
+            page.locator('[data-wire-point="start"][data-wire-axis="z"]').fill("0.1")
+            page.locator('[data-wire-point="end"][data-wire-axis="x"]').fill("1.4")
+            page.locator('[data-wire-point="end"][data-wire-axis="y"]').fill("-0.45")
+            page.locator('[data-wire-point="end"][data-wire-axis="z"]').fill("0.35")
+            page.wait_for_timeout(500)
+            wire_endpoints = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const base = app.snapshot.baseStructures.find((item) => item.id === app.ui.baseId);
+                  const mesh = window.__STRUCTZ__.stages.base.content.children[0]
+                    .children.find((child) => child.isMesh);
+                  const bounds = mesh.geometry.boundingBox;
+                  return {
+                    wireStart: base.wireStart,
+                    wireEnd: base.wireEnd,
+                    geometryType: mesh.geometry.type,
+                    hasBounds: Boolean(bounds) || mesh.geometry.boundingBox !== null,
+                  };
+                }
+                """
+            )
+            assert wire_endpoints["wireStart"] == {"x": -1.35, "y": 0.3, "z": 0.1}, wire_endpoints
+            assert wire_endpoints["wireEnd"] == {"x": 1.4, "y": -0.45, "z": 0.35}, wire_endpoints
+            assert wire_endpoints["geometryType"] == "TubeGeometry", wire_endpoints
             page.locator('[data-base-field="shapeType"]').select_option("box")
             page.wait_for_timeout(400)
 
@@ -1055,6 +1107,48 @@ def main() -> None:
                 for before, after in zip(camera_before_export, camera_after_export)
             ), "view export changed the user's current camera"
 
+            stage_height_before = page.locator("#stack-stage-wrap").bounding_box()["height"]
+            resizer_box = page.locator("#stack-row-resizer").bounding_box()
+            page.mouse.move(
+                resizer_box["x"] + resizer_box["width"] / 2,
+                resizer_box["y"] + resizer_box["height"] / 2,
+            )
+            page.mouse.down()
+            page.mouse.move(
+                resizer_box["x"] + resizer_box["width"] / 2,
+                resizer_box["y"] - 60,
+                steps=8,
+            )
+            page.mouse.up()
+            page.wait_for_timeout(350)
+            stage_height_after = page.locator("#stack-stage-wrap").bounding_box()["height"]
+            assert stage_height_after < stage_height_before - 25, (
+                stage_height_before,
+                stage_height_after,
+            )
+            assert page.evaluate("() => Number(localStorage.getItem('structz-stack-stage-height'))") > 0
+
+            gif_path = ARTIFACTS / "e2e-stack-rotation.gif"
+            page.select_option("#rotation-gif-speed", "0.5")
+            with page.expect_download(timeout=180000) as gif_download:
+                page.click("#rotation-gif-btn")
+            gif_download.value.save_as(str(gif_path))
+            with Image.open(gif_path) as gif:
+                assert gif.size == (1200, 1200), gif.size
+                assert gif.n_frames == 108, gif.n_frames
+                assert gif.info.get("duration") == 60, gif.info
+                assert gif.info.get("loop") == 0, gif.info
+            assert page.evaluate(
+                "() => Number(localStorage.getItem('structz-gif-speed'))"
+            ) == 0.5
+            gif_camera_after = page.evaluate(
+                "() => window.__STRUCTZ__.stages.stack.perspectiveCamera.position.toArray()"
+            )
+            assert all(
+                abs(after - before) < 1e-6
+                for before, after in zip(camera_before_export, gif_camera_after)
+            ), "GIF export changed the user's current camera"
+
             persisted_before = item_metric(page, target_id)
             page.locator(".object-card").first.click()
             color_base_id = page.evaluate(
@@ -1110,7 +1204,9 @@ def main() -> None:
                 page.click("#export-base-btn")
             download_info.value.save_as(str(base_export_path))
             base_export_text = base_export_path.read_text(encoding="utf-8-sig")
-            assert base_export_text.startswith("name,length,width,height,color,shapeType,notes"), base_export_text[:160]
+            assert base_export_text.startswith(
+                "name,length,width,height,color,shapeType,wireStartX,wireStartY,wireStartZ,wireEndX,wireEndY,wireEndZ,notes"
+            ), base_export_text[:240]
             base_export_rows = list(csv.DictReader(io.StringIO(base_export_text)))
             assert len(base_export_rows) == page.evaluate(
                 "() => window.__STRUCTZ__.app.snapshot.baseStructures.length"
@@ -1128,8 +1224,13 @@ def main() -> None:
             base_template_rows = list(
                 csv.DictReader(io.StringIO(base_template_path.read_text(encoding="utf-8-sig")))
             )
-            assert len(base_template_rows) == 2, base_template_rows
-            assert {row["shapeType"] for row in base_template_rows} == {"box", "cylinder"}
+            assert len(base_template_rows) == 3, base_template_rows
+            assert {row["shapeType"] for row in base_template_rows} == {"box", "cylinder", "wirebond"}
+            wire_template_row = next(
+                row for row in base_template_rows if row["shapeType"] == "wirebond"
+            )
+            assert float(wire_template_row["wireStartX"]) == -1.56, wire_template_row
+            assert float(wire_template_row["wireEndX"]) == 1.56, wire_template_row
 
             page.locator("#composite-switcher [data-composite-id]").first.click()
             page.wait_for_timeout(350)
@@ -1478,6 +1579,68 @@ def main() -> None:
                 "() => window.__STRUCTZ__.stages.base.content.children[0].children.find((child) => child.isMesh).geometry.type"
             ) == "SphereGeometry", "sphere creation entry did not render a sphere"
 
+            cylinder_base_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.find((item) => item.shapeType === 'cylinder').id"
+            )
+            page.locator(f'[data-base-id="{cylinder_base_id}"]').click()
+            page.click("#add-composite-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures.length === 1"
+            )
+            page.locator("#base-select").select_option(cylinder_base_id)
+            page.click("#add-instance-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures[0].instances.length === 1"
+            )
+            cylinder_composite_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.compositeStructures[0].id"
+            )
+            page.locator("#stack-source-select").select_option(cylinder_composite_id)
+            page.click("#add-stack-item-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.length === 1"
+            )
+            page.wait_for_timeout(500)
+            cylinder_stack_geometry = page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  return [...stage.groups.values()]
+                    .flatMap((group) => group.children)
+                    .filter((child) => child.isMesh)
+                    .map((mesh) => mesh.geometry.type);
+                }
+                """
+            )
+            assert "CylinderGeometry" in cylinder_stack_geometry, (
+                "cylinder composite did not render in the stack",
+                cylinder_stack_geometry,
+            )
+            cylinder_pptx_path = ARTIFACTS / "e2e-cylinder-stack-views.pptx"
+            with page.expect_download(timeout=120000) as download_info:
+                page.click("#views-pptx-btn")
+            download_info.value.save_as(str(cylinder_pptx_path))
+            with zipfile.ZipFile(cylinder_pptx_path) as archive:
+                cylinder_slide_names = sorted(
+                    name
+                    for name in archive.namelist()
+                    if name.startswith("ppt/slides/slide") and name.endswith(".xml")
+                )
+                assert len(cylinder_slide_names) == 6, cylinder_slide_names
+                assert all(
+                    "<p:pic>" in archive.read(name).decode("utf-8")
+                    for name in cylinder_slide_names
+                ), "cylinder export produced a blank PPTX slide"
+            cylinder_stack_id = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items[0].id"
+            )
+            page.locator(
+                f'[data-stack-id="{cylinder_stack_id}"] [data-delete-stack]'
+            ).click(force=True)
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.stackScene.items.length === 0"
+            )
+
             page.click("#base-shared-btn")
             page.wait_for_selector(".shared-action-modal", timeout=10000)
             base_action_text = page.locator(".shared-action-modal").inner_text()
@@ -1510,6 +1673,94 @@ def main() -> None:
             assert shared_copy["id"] != shared_source["id"], "shared component was not copied into the project"
             for field in ("shapeType", "length", "width", "height"):
                 assert shared_copy[field] == shared_source[field], (field, shared_copy, shared_source)
+
+            page.locator("#new-base-shape").select_option("wirebond")
+            page.click("#add-base-btn")
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length === 4"
+            )
+            shared_wire_name = "E2E共享键合线"
+            page.locator('[data-base-field="name"]').fill(shared_wire_name)
+            page.locator('[data-wire-point="start"][data-wire-axis="x"]').fill("-1.45")
+            page.locator('[data-wire-point="start"][data-wire-axis="y"]').fill("0.35")
+            page.locator('[data-wire-point="start"][data-wire-axis="z"]').fill("0.15")
+            page.locator('[data-wire-point="end"][data-wire-axis="x"]').fill("1.25")
+            page.locator('[data-wire-point="end"][data-wire-axis="y"]').fill("-0.4")
+            page.locator('[data-wire-point="end"][data-wire-axis="z"]').fill("0.5")
+            page.wait_for_timeout(600)
+            shared_wire_source = page.evaluate(
+                """
+                (name) => {
+                  const base = window.__STRUCTZ__.app.snapshot.baseStructures.find(
+                    (item) => item.name === name,
+                  );
+                  return {
+                    id: base.id,
+                    wireStart: base.wireStart,
+                    wireEnd: base.wireEnd,
+                  };
+                }
+                """,
+                shared_wire_name,
+            )
+            page.click("#base-shared-btn")
+            page.wait_for_selector(".shared-action-modal", timeout=10000)
+            page.locator('.shared-action-modal [data-shared-choice="upload"]').click()
+            page.wait_for_selector(".shared-modal", timeout=10000)
+            page.wait_for_selector("[data-shared-save-base]:not([disabled])", timeout=10000)
+            page.locator("[data-shared-save-base]").click()
+            page.wait_for_function(
+                "(name) => window.__STRUCTZ__.app.sharedComponents.some("
+                "  (item) => item.kind === 'base' && item.name === name && item.wireStart"
+                ")",
+                arg=shared_wire_name,
+                timeout=15000,
+            )
+            uploaded_wire = page.evaluate(
+                """
+                (name) => {
+                  const component = window.__STRUCTZ__.app.sharedComponents.find(
+                    (item) => item.kind === 'base' && item.name === name,
+                  );
+                  return { wireStart: component?.wireStart, wireEnd: component?.wireEnd };
+                }
+                """,
+                shared_wire_name,
+            )
+            assert uploaded_wire["wireStart"] == shared_wire_source["wireStart"], uploaded_wire
+            assert uploaded_wire["wireEnd"] == shared_wire_source["wireEnd"], uploaded_wire
+
+            base_ids_before_shared_wire_use = page.evaluate(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.map((item) => item.id)"
+            )
+            shared_wire_row = page.locator(
+                '.shared-item[data-shared-kind="base"]'
+            ).filter(has_text=shared_wire_name).first
+            shared_wire_row.locator("[data-add-shared]").click()
+            page.wait_for_function(
+                "() => window.__STRUCTZ__.app.snapshot.baseStructures.length === 5"
+            )
+            page.wait_for_timeout(450)
+            shared_wire_copy = page.evaluate(
+                """
+                (beforeIds) => {
+                  const base = window.__STRUCTZ__.app.snapshot.baseStructures.find(
+                    (item) => !beforeIds.includes(item.id),
+                  );
+                  return {
+                    id: base?.id,
+                    shapeType: base?.shapeType,
+                    wireStart: base?.wireStart,
+                    wireEnd: base?.wireEnd,
+                  };
+                }
+                """,
+                base_ids_before_shared_wire_use,
+            )
+            assert shared_wire_copy["id"] != shared_wire_source["id"], shared_wire_copy
+            assert shared_wire_copy["shapeType"] == "wirebond", shared_wire_copy
+            assert shared_wire_copy["wireStart"] == shared_wire_source["wireStart"], shared_wire_copy
+            assert shared_wire_copy["wireEnd"] == shared_wire_source["wireEnd"], shared_wire_copy
 
             page.click("#shared-composite-btn")
             page.wait_for_selector(".shared-action-modal", timeout=10000)
@@ -1739,6 +1990,40 @@ def main() -> None:
             page.click('[data-view="perspective"]')
             page.wait_for_timeout(500)
             page.screenshot(path=str(ARTIFACTS / "e2e-final.png"))
+            page.set_viewport_size({"width": 1280, "height": 800})
+            page.wait_for_timeout(500)
+            export_visibility = page.evaluate(
+                """
+                () => {
+                  const ids = ['views-pptx-btn', 'rotation-gif-speed', 'rotation-gif-btn'];
+                  return Object.fromEntries(ids.map((id) => {
+                    const node = document.getElementById(id);
+                    const rect = node?.getBoundingClientRect();
+                    return [id, {
+                      exists: Boolean(node),
+                      visible: Boolean(
+                        node
+                        && rect
+                        && rect.width > 0
+                        && rect.height > 0
+                        && rect.left >= 0
+                        && rect.top >= 0
+                        && rect.right <= window.innerWidth
+                        && rect.bottom <= window.innerHeight
+                      ),
+                      rect: rect ? {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.right,
+                        bottom: rect.bottom,
+                      } : null,
+                    }];
+                  }));
+                }
+                """
+            )
+            assert all(item["exists"] and item["visible"] for item in export_visibility.values()), export_visibility
+            page.screenshot(path=str(ARTIFACTS / "e2e-export-toolbar-1280.png"))
             context.close()
             browser.close()
 
@@ -1753,9 +2038,12 @@ def main() -> None:
             "persisted Z display scale, "
             "base proportional scaling and CSV export/template, "
             "composite JSON bundle export/template, in-app help, "
-            "top-view shadow-free six-view PPTX export, front/back/left/right/bottom "
+            "resizable stack stage, top-view shadow-free six-view PPTX export, "
+            "cylinder composite PPTX regression, 1200x1200 108-frame rotation GIF export, "
+            "front/back/left/right/bottom "
             "dimension axes and drag planes, named colors, adjustable UI font, "
-            "shape creation entries, multi-project switching/save-as, shared base and "
+            "wirebond creation and template entries, shape creation entries, "
+            "multi-project switching/save-as, shared base and "
             "composite components with dependency materialization, shared stacks with "
             "three area-specific upload/use entries, append materialization, persistence"
         )

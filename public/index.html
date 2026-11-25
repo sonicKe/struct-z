@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#ece8de" />
-    <title>3D堆叠 / STRUCT.Z V2.0.2</title>
+    <title>3D堆叠 / STRUCT.Z V2.1.0</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
     <script type="importmap">
@@ -25,7 +25,7 @@
           </div>
           <div class="brand-copy">
             <strong>3D堆叠</strong>
-            <span>STRUCT.Z · V2.0.2</span>
+            <span>STRUCT.Z · V2.1.0</span>
           </div>
         </div>
 
@@ -50,9 +50,6 @@
           <button id="reset-btn" class="btn btn-ghost" type="button">清空</button>
           <span class="header-divider"></span>
           <button id="import-project-btn" class="btn btn-ghost" type="button">导入项目</button>
-          <button id="views-pptx-btn" class="btn btn-ghost" type="button" title="导出堆叠结构的俯视、前视、左视、两个 45° 斜视和当前视图">
-            视图 PPTX
-          </button>
           <button id="export-btn" class="btn btn-primary" type="button">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m0 0 4-4m-4 4L6 8M3 14v2.5A1.5 1.5 0 0 0 4.5 18h11a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>
             导出 JSON
@@ -76,6 +73,7 @@
                 <option value="box">矩形体</option>
                 <option value="cylinder">圆柱体</option>
                 <option value="sphere">球体</option>
+                <option value="wirebond">键合线</option>
               </select>
               <button id="add-base-btn" class="btn btn-square" type="button" title="新建所选形状的基础结构">+</button>
             </div>
@@ -280,6 +278,36 @@
               </button>
             </div>
 
+            <div class="stack-export-bar" role="group" aria-label="堆叠导出">
+              <span class="stack-export-label">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M4 15.5h12"/></svg>
+                导出
+              </span>
+              <button id="views-pptx-btn" class="btn btn-soft stack-export-btn" type="button" title="导出堆叠结构的俯视、前视、左视、两个 45° 斜视和当前视图">
+                视图 PPTX
+              </button>
+              <span class="stack-export-divider" aria-hidden="true"></span>
+              <label class="stack-gif-speed" title="选择旋转 GIF 的播放速率；慢速档会自动增加帧数，播放保持约 16.7 fps">
+                <span>GIF 速率</span>
+                <select id="rotation-gif-speed" class="select gif-speed-select" aria-label="旋转 GIF 播放速率">
+                  <option value="0.25" title="216 帧，约 12.96 秒">0.25×</option>
+                  <option value="0.33" title="162 帧，约 9.72 秒">0.33×</option>
+                  <option value="0.4" title="135 帧，约 8.10 秒">0.4×</option>
+                  <option value="0.5" title="108 帧，约 6.48 秒">0.5×</option>
+                  <option value="0.6" title="90 帧，约 5.40 秒">0.6×</option>
+                  <option value="0.75" title="72 帧，约 4.32 秒">0.75×</option>
+                  <option value="1" title="54 帧，约 3.24 秒" selected>1×</option>
+                  <option value="1.25" title="43 帧，约 2.58 秒">1.25×</option>
+                  <option value="1.5" title="36 帧，约 2.16 秒">1.5×</option>
+                  <option value="2" title="27 帧，约 1.62 秒">2×</option>
+                </select>
+              </label>
+              <button id="rotation-gif-btn" class="btn btn-soft stack-export-btn stack-gif-btn" type="button" title="导出 1200 × 1200 高清晰 360° 旋转 GIF">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 7.2A6 6 0 1 0 16 11M15.5 3v4.2h-4.2"/></svg>
+                旋转 GIF
+              </button>
+            </div>
+
             <div class="area-shared-bar stack-shared-bar">
               <span class="area-shared-icon" aria-hidden="true">
                 <svg viewBox="0 0 20 20"><path d="M7.5 8.2 12.5 5.5M7.5 11.8l5 2.7M6 11.7a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 6.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM14 18.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z"/></svg>
@@ -295,11 +323,12 @@
             </div>
 
             <div id="stack-help-tips" class="stack-help-tips">
-              <span><b>拖动</b> 鼠标拖动实例，顶部可切换八个观察方向</span>
+              <span><b>拖动</b> 移动实例；拖动视图下沿可调整高度</span>
               <span><b>多选</b> Shift 点击多个实例，可反向保存为组合</span>
+              <span><b>键合线</b> 可在详情中开启“自由摆放”</span>
               <button class="text-action" type="button" data-open-help>查看帮助</button>
             </div>
-            <div class="stack-stage-wrap">
+            <div id="stack-stage-wrap" class="stack-stage-wrap">
               <div id="stack-stage" class="stage stage-stack"></div>
               <div class="stack-stats" id="stack-stats">
                 <span><b>0</b> 结构</span>
@@ -313,6 +342,8 @@
               </div>
               <div class="drag-hint" id="drag-hint">切换俯视视角后拖动结构，调整 X / Y</div>
             </div>
+
+            <div id="stack-row-resizer" class="stack-row-resizer" role="separator" aria-orientation="horizontal" aria-label="调整三维视图高度" title="上下拖动，调整三维视图高度"></div>
 
             <div class="stack-inspector">
               <div class="section-heading">

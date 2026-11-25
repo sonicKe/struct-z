@@ -56,6 +56,7 @@ from .db import (
     set_active_project_id,
     upsert_shared_component,
 )
+from .gif_export import GifExportError, RotateGifPayload, create_rotation_gif
 from .models import (
     ProjectList,
     ProjectNameRequest,
@@ -370,6 +371,24 @@ def export_stack_views(
     return FileResponse(
         path,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        filename=filename,
+        background=BackgroundTask(shutil.rmtree, work_dir, ignore_errors=True),
+    )
+
+
+@app.post("/api/project/export/rotate.gif")
+def export_rotation_gif(
+    payload: RotateGifPayload,
+    _: AuthUser = Depends(require_user),
+) -> FileResponse:
+    try:
+        path, work_dir = create_rotation_gif(payload)
+    except GifExportError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    filename = datetime.now().strftime("struct-z-rotation-%Y%m%d-%H%M.gif")
+    return FileResponse(
+        path,
+        media_type="image/gif",
         filename=filename,
         background=BackgroundTask(shutil.rmtree, work_dir, ignore_errors=True),
     )

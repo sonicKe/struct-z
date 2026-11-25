@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  baseToBox,
   buildCompositeInstancesFromStack,
   computeStack,
   getBoxesBounds,
   getCompositeDesign,
   getStackDisplay,
+  getWireBondLayout,
 } from '../public/js/geometry.js';
 
 
@@ -137,6 +139,27 @@ test('manual Z mode preserves numeric Z and does not auto-adjust X/Y', () => {
 });
 
 
+test('free placement ignores auto Z and does not act as a support surface', () => {
+  const bases = [makeBase('block', 2, 2, 1), makeBase('free', 2, 2, 5)];
+  const free = makeItem('free-item', 'free', 0, 0, 0, { z: 12 });
+  free.freePlacement = true;
+  const items = [
+    makeItem('base-item', 'block', 0, 0, 0),
+    free,
+    makeItem('top-item', 'block', 0, 0, 2),
+  ];
+
+  const result = computeStack(makeSnapshot(bases, items));
+  const byId = Object.fromEntries(result.metrics.map((metric) => [metric.item.id, metric]));
+
+  assert.equal(byId['free-item'].z, 12);
+  assert.equal(byId['free-item'].freePlacement, true);
+  assert.equal(byId['free-item'].supported, false);
+  assert.equal(byId['top-item'].z, 1);
+  assert.equal(byId['top-item'].overlapCount, 1);
+});
+
+
 test('stackOrder controls placement regardless of array order', () => {
   const bases = [makeBase('first', 2, 2, 1), makeBase('second', 2, 2, 2)];
   const items = [
@@ -253,6 +276,106 @@ test('mirrorX and mirrorY reflect the composite around its footprint center', ()
   assert.ok(Math.abs(boxes.left.y - 1) < 1e-9);
   assert.ok(Math.abs(boxes.right.x - 0) < 1e-9);
   assert.ok(Math.abs(boxes.right.y + 1) < 1e-9);
+});
+
+
+test('wirebond endpoints define a smooth arc and asymmetric local bounds', () => {
+  const base = {
+    id: 'wire',
+    name: 'wire',
+    length: 3,
+    width: 0.1,
+    height: 0.8,
+    color: '#D8A23B',
+    shapeType: 'wirebond',
+    wireStart: { x: -2, y: -1, z: 0.2 },
+    wireEnd: { x: 1.5, y: 1.25, z: 2.5 },
+  };
+  const layout = getWireBondLayout(base);
+
+  assert.deepEqual(layout.rawStart, base.wireStart);
+  assert.deepEqual(layout.rawEnd, base.wireEnd);
+  assert.ok(Math.abs(layout.localBounds.minX - -2.05) < 1e-9);
+  assert.ok(Math.abs(layout.localBounds.maxX - 1.55) < 1e-9);
+  assert.ok(Math.abs(layout.localBounds.minY - -1.05) < 1e-9);
+  assert.ok(Math.abs(layout.localBounds.maxY - 1.3) < 1e-9);
+  assert.equal(layout.localBounds.minZ, 0.2);
+  assert.ok(layout.height > 2);
+
+  const box = baseToBox(base, {
+    id: 'wire-instance',
+    name: 'wire instance',
+    x: 0,
+    y: 0,
+    z: 0,
+    rotationZ: 0,
+  });
+  assert.equal(box.shapeType, 'wirebond');
+  assert.equal(box.height, layout.height);
+  assert.deepEqual(box.wireStart, base.wireStart);
+
+  const mirrored = getWireBondLayout(base, { mirrorX: true });
+  assert.ok(Math.abs(mirrored.points[0].x - 2) < 1e-9);
+  assert.ok(Math.abs(mirrored.localBounds.minX - -1.55) < 1e-9);
+  assert.ok(Math.abs(mirrored.localBounds.maxX - 2.05) < 1e-9);
+});
+
+
+test('legacy wirebond without endpoints keeps its original Z envelope', () => {
+  const base = {
+    id: 'legacy-wire',
+    name: 'legacy wire',
+    length: 3.2,
+    width: 0.08,
+    height: 0.9,
+    color: '#D8A23B',
+    shapeType: 'wirebond',
+  };
+  const layout = getWireBondLayout(base);
+  const box = baseToBox(base, {
+    id: 'legacy-wire-instance',
+    name: 'legacy wire instance',
+    x: 0,
+    y: 0,
+    z: 0,
+    rotationZ: 0,
+  });
+  const bounds = getBoxesBounds([box]);
+
+  assert.ok(Math.abs(layout.rise - 0.82) < 1e-9);
+  assert.ok(Math.abs(layout.height - 0.9) < 1e-9);
+  assert.ok(Math.abs(bounds.height - 0.9) < 1e-9);
+  assert.ok(Math.abs(bounds.minZ - 0) < 1e-9);
+  assert.ok(Math.abs(bounds.maxZ - 0.9) < 1e-9);
+});
+
+
+test('wirebond Z bounds include explicit endpoint heights', () => {
+  const base = {
+    id: 'raised-wire',
+    name: 'raised wire',
+    length: 3,
+    width: 0.1,
+    height: 0.8,
+    color: '#D8A23B',
+    shapeType: 'wirebond',
+    wireStart: { x: -1.5, y: 0, z: 0.2 },
+    wireEnd: { x: 1.5, y: 0, z: 0.6 },
+  };
+  const layout = getWireBondLayout(base);
+  const box = baseToBox(base, {
+    id: 'raised-wire-instance',
+    name: 'raised wire instance',
+    x: 0,
+    y: 0,
+    z: 0,
+    rotationZ: 0,
+  });
+  const bounds = getBoxesBounds([box]);
+
+  assert.ok(Math.abs(bounds.minZ - layout.localBounds.minZ) < 1e-9);
+  assert.ok(Math.abs(bounds.maxZ - layout.localBounds.maxZ) < 1e-9);
+  assert.ok(Math.abs(bounds.height - layout.height) < 1e-9);
 });
 
 

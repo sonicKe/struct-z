@@ -4,6 +4,7 @@ import {
   deleteSharedComponent,
   downloadDatabase,
   downloadProjectExport,
+  downloadRotationGif,
   downloadStackViewsPptx,
   duplicateProject,
   fetchAuthStatus,
@@ -30,6 +31,7 @@ import {
   getCompositeDesign,
   getItemColor,
   getStackDisplay,
+  getWireBondLayout,
   newId,
   normalizeSortOrders,
 } from './geometry.js';
@@ -74,11 +76,14 @@ const dom = {
   stackDetail: $('stack-detail'),
   stackStats: $('stack-stats'),
   stackStage: $('stack-stage'),
+  stackStageWrap: $('stack-stage-wrap'),
+  stackRowResizer: $('stack-row-resizer'),
   dragHint: $('drag-hint'),
   autoStackToggle: $('auto-stack-toggle'),
   stackDimensionsToggle: $('stack-dimensions-toggle'),
   dimensionFontScaleSelect: $('dimension-font-select'),
   stackZScale: $('stack-z-scale'),
+  rotationGifSpeed: $('rotation-gif-speed'),
   uiFontScaleSelect: $('ui-font-scale-select'),
   stackGap: $('stack-gap'),
   stackBaseZ: $('stack-base-z'),
@@ -136,6 +141,7 @@ const BASE_SHAPE_LABELS = {
   box: '矩形体',
   cylinder: '圆柱体',
   sphere: '球体',
+  wirebond: '键合线',
 };
 
 
@@ -146,6 +152,62 @@ function normalizedBaseShape(base) {
 
 function baseShapeLabel(base) {
   return BASE_SHAPE_LABELS[normalizedBaseShape(base)] || BASE_SHAPE_LABELS.box;
+}
+
+
+function baseDisplayDimensions(base) {
+  if (normalizedBaseShape(base) !== 'wirebond') {
+    return { length: base.length, width: base.width, height: base.height };
+  }
+  const layout = getWireBondLayout(base);
+  return { length: layout.width, width: layout.depth, height: layout.height };
+}
+
+
+function baseDimensionText(base) {
+  const dimensions = baseDisplayDimensions(base);
+  return `${formatNumber(dimensions.length)} × ${formatNumber(dimensions.width)} × ${formatNumber(dimensions.height)}`;
+}
+
+
+function wirePointText(point) {
+  return `(${formatNumber(point.x)}, ${formatNumber(point.y)}, ${formatNumber(point.z)})`;
+}
+
+
+function baseDetailText(base) {
+  if (normalizedBaseShape(base) === 'wirebond') {
+    const layout = getWireBondLayout(base);
+    return `键合线 · ${wirePointText(layout.rawStart)} → ${wirePointText(layout.rawEnd)} · 线径 ${formatNumber(layout.diameter)}`;
+  }
+  return `${baseShapeLabel(base)} · ${baseDimensionText(base)}`;
+}
+
+
+function wireEndpointRow(prefix, label, point) {
+  return `
+    <div class="wire-endpoint-row">
+      <span class="wire-endpoint-label">${label}</span>
+      <label class="coord-field"><span>X</span><input type="number" step="0.1" data-wire-point="${prefix}" data-wire-axis="x" value="${formatNumber(point.x, 3)}" /></label>
+      <label class="coord-field"><span>Y</span><input type="number" step="0.1" data-wire-point="${prefix}" data-wire-axis="y" value="${formatNumber(point.y, 3)}" /></label>
+      <label class="coord-field"><span>Z</span><input type="number" min="0" step="0.1" data-wire-point="${prefix}" data-wire-axis="z" value="${formatNumber(point.z, 3)}" /></label>
+    </div>
+  `;
+}
+
+
+function wireEndpointFields(layout) {
+  return `
+    <div class="wire-endpoint-panel">
+      <div class="wire-endpoint-head">
+        <strong>两端坐标</strong>
+        <span>X / Y 相对构件中心，Z 从底面起算</span>
+      </div>
+      ${wireEndpointRow('start', '起点', layout.rawStart)}
+      ${wireEndpointRow('end', '终点', layout.rawEnd)}
+      <p class="color-hint">弧线由起点平滑抬升至终点，弧高是相对两端连线额外增加的拱高。</p>
+    </div>
+  `;
 }
 
 
@@ -475,6 +537,70 @@ function setupSplitters() {
 }
 
 
+function setupStackRowResizer() {
+  const resizer = dom.stackRowResizer;
+  const stageWrap = dom.stackStageWrap;
+  if (!resizer || !stageWrap) return;
+  const body = resizer.parentElement;
+  const inspector = resizer.nextElementSibling;
+  if (!body || !inspector) return;
+  const storageKey = 'structz-stack-stage-height';
+  let frame = 0;
+
+  const limits = () => {
+    const reserved = [...body.children]
+      .filter((child) => child !== stageWrap && child !== resizer && child !== inspector)
+      .reduce((total, child) => total + child.getBoundingClientRect().height, 0);
+    const available = Math.max(300, body.clientHeight - reserved - resizer.offsetHeight);
+    const minimum = Math.max(150, Math.min(240, available * 0.25));
+    return { minimum, maximum: Math.max(minimum + 80, available - 170) };
+  };
+
+  const applyHeight = (height) => {
+    const { minimum, maximum } = limits();
+    const next = Math.round(clamp(height, minimum, maximum));
+    body.style.setProperty('--stack-stage-height', `${next}px`);
+    window.requestAnimationFrame(() => app.stages.stack?.resize());
+    return next;
+  };
+
+  const saved = Number(localStorage.getItem(storageKey));
+  if (Number.isFinite(saved) && saved > 0) {
+    window.requestAnimationFrame(() => applyHeight(saved));
+  }
+
+  resizer.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    resizer.setPointerCapture(event.pointerId);
+    resizer.classList.add('is-dragging');
+    const startY = event.clientY;
+    const startHeight = stageWrap.getBoundingClientRect().height;
+    const move = (moveEvent) => {
+      const next = applyHeight(startHeight + moveEvent.clientY - startY);
+      localStorage.setItem(storageKey, String(next));
+    };
+    const up = () => {
+      resizer.classList.remove('is-dragging');
+      resizer.removeEventListener('pointermove', move);
+      resizer.removeEventListener('pointerup', up);
+      resizer.removeEventListener('pointercancel', up);
+    };
+    resizer.addEventListener('pointermove', move);
+    resizer.addEventListener('pointerup', up);
+    resizer.addEventListener('pointercancel', up);
+  });
+
+  window.addEventListener('resize', () => {
+    window.cancelAnimationFrame(frame);
+    frame = window.requestAnimationFrame(() => {
+      const current = stageWrap.getBoundingClientRect().height;
+      const next = applyHeight(current);
+      localStorage.setItem(storageKey, String(next));
+    });
+  });
+}
+
+
 function selectedBase() {
   return app.snapshot?.baseStructures.find((base) => base.id === app.ui.baseId) || null;
 }
@@ -501,6 +627,19 @@ function selectedStackItems() {
   return [...app.snapshot.stackScene.items]
     .filter((item) => selected.has(item.id))
     .sort((a, b) => (Number(a.stackOrder) || 0) - (Number(b.stackOrder) || 0));
+}
+
+
+function stackItemContainsWirebond(item) {
+  if (!item || !app.snapshot) return false;
+  const { bases, composites } = getBaseMaps(app.snapshot);
+  if (item.sourceType === 'base') {
+    return normalizedBaseShape(bases.get(item.sourceId)) === 'wirebond';
+  }
+  const composite = composites.get(item.sourceId);
+  return Boolean(composite?.instances.some(
+    (instance) => normalizedBaseShape(bases.get(instance.baseStructureId)) === 'wirebond',
+  ));
 }
 
 
@@ -565,6 +704,7 @@ function hydrate(snapshot, { save = true } = {}) {
     if (item.mirrorY === undefined) item.mirrorY = false;
     if (item.rotationZ === undefined) item.rotationZ = 0;
     if (item.showDimensions === undefined) item.showDimensions = true;
+    if (item.freePlacement === undefined) item.freePlacement = false;
   }
 
   for (const base of snapshot.baseStructures) {
@@ -827,6 +967,12 @@ function sharedPayloadBase(base) {
     shapeType: normalizedBaseShape(base),
     notes: base.notes || '',
     sortOrder: Number(base.sortOrder) || 0,
+    ...(base.wireStart && base.wireEnd
+      ? {
+          wireStart: { ...base.wireStart },
+          wireEnd: { ...base.wireEnd },
+        }
+      : {}),
   };
 }
 
@@ -948,13 +1094,26 @@ function sharedStackPayload(name) {
 }
 
 
+function sameWirePoint(target, source) {
+  const targetHasPoint = target && Number.isFinite(Number(target.x));
+  const sourceHasPoint = source && Number.isFinite(Number(source.x));
+  if (targetHasPoint !== sourceHasPoint) return false;
+  if (!targetHasPoint) return true;
+  return ['x', 'y', 'z'].every(
+    (axis) => Math.abs(Number(target[axis]) - Number(source[axis])) < 1e-6,
+  );
+}
+
+
 function sameSharedBase(target, source) {
   return target.name === source.name
     && Math.abs(Number(target.length) - Number(source.length)) < 1e-6
     && Math.abs(Number(target.width) - Number(source.width)) < 1e-6
     && Math.abs(Number(target.height) - Number(source.height)) < 1e-6
     && String(target.color || '').toUpperCase() === String(source.color || '').toUpperCase()
-    && normalizedBaseShape(target) === normalizedBaseShape(source);
+    && normalizedBaseShape(target) === normalizedBaseShape(source)
+    && sameWirePoint(target.wireStart, source.wireStart)
+    && sameWirePoint(target.wireEnd, source.wireEnd);
 }
 
 
@@ -980,6 +1139,12 @@ function materializeSharedBases(sourceBases) {
         shapeType: normalizedBaseShape(sourceBase),
         notes: sourceBase.notes || '',
         sortOrder: app.snapshot.baseStructures.length + addedBases.length,
+        ...(sourceBase.wireStart && sourceBase.wireEnd
+          ? {
+              wireStart: { ...sourceBase.wireStart },
+              wireEnd: { ...sourceBase.wireEnd },
+            }
+          : {}),
       };
       addedBases.push(target);
     }
@@ -1379,6 +1544,12 @@ function renderSharedLibraryModal() {
           shapeType: component.shapeType,
           notes: component.notes || '',
           sortOrder: app.snapshot.baseStructures.length,
+          ...(component.wireStart && component.wireEnd
+            ? {
+                wireStart: { ...component.wireStart },
+                wireEnd: { ...component.wireEnd },
+              }
+            : {}),
         };
         app.snapshot.baseStructures.push(created);
         app.ui.baseId = created.id;
@@ -1432,6 +1603,12 @@ function renderSharedLibraryModal() {
         color: current.color,
         shapeType: normalizedBaseShape(current),
         notes: current.notes || '',
+        ...(current.wireStart && current.wireEnd
+          ? {
+              wireStart: { ...current.wireStart },
+              wireEnd: { ...current.wireEnd },
+            }
+          : {}),
       });
       await refreshSharedComponents();
       renderSharedLibraryModal();
@@ -1666,8 +1843,9 @@ function openHelpPage() {
           <section class="help-section">
             <h4>01 · 基础构件</h4>
             <ul>
-              <li>选择矩形体、圆柱体或球体，输入长宽高与颜色。</li>
-              <li>“等比缩放”会同时改变三个实际尺寸，并同步到所有引用它的组合与堆叠。</li>
+              <li>选择矩形体、圆柱体、球体或键合线，输入尺寸与颜色。</li>
+              <li>键合线可直接输入起点和终点坐标，再设置线径与弧高；X / Y 相对构件中心，Z 从底面起算。</li>
+              <li>“等比缩放”会同时改变尺寸与键合线两端坐标，并同步到所有引用它的组合与堆叠。</li>
               <li>CSV / JSON 可导入，也可导出并下载模板。</li>
               <li>点击本区醒目的“共享”按钮，可选择上传当前构件或使用共享构件；只有上传者可修改。</li>
             </ul>
@@ -1686,7 +1864,9 @@ function openHelpPage() {
             <h4>03 · 堆叠场</h4>
             <ul>
               <li>Z 自动堆叠会按 X / Y 投影找到支撑面。</li>
-              <li>使用上方视图切换：俯视移动 X / Y，前后左右视图还可移动 Z。</li>
+              <li>使用上方视图切换：俯视移动 X / Y，前后左右视图还可移动 Z；八个方向支持拖动。</li>
+              <li>三维视图与下方列表之间的分隔条可上下拖动，自由调整视图高度。</li>
+              <li>含键合线的实例可在详情中开启“自由摆放”：不参与自动 Z、不支撑其它结构，允许重叠，并可拖动或输入 X / Y / Z。</li>
               <li>拖动时按 Shift 可临时关闭吸附。</li>
               <li>Z 比例只改变显示高度，不改变真实坐标。</li>
               <li>XY 尺寸可按实例分别开关，字号可调。</li>
@@ -1698,6 +1878,7 @@ function openHelpPage() {
             <ul>
               <li>顶部可切换、新建、另存项目，并导入 / 导出项目 JSON。</li>
               <li>“视图 PPTX”导出俯、前、左、两个 45° 斜视和当前视图。</li>
+              <li>“旋转 GIF”导出 1200 × 1200 的 360° 高清晰旋转动画；按钮左侧可选 0.25×–2× 十档播放速率，慢速档会自动增加帧数，保持约 16.7 fps 的流畅播放。</li>
               <li>数据库按钮下载 SQLite 备份；项目 JSON 是最轻量的交换格式。</li>
             </ul>
           </section>
@@ -1740,7 +1921,7 @@ function renderBaseList() {
         <span class="object-swatch" style="--swatch:${escapeHtml(base.color)}"></span>
         <span class="object-copy">
           <strong>${escapeHtml(base.name)}</strong>
-          <span>${baseShapeLabel(base)} · ${formatNumber(base.length)} × ${formatNumber(base.width)} × ${formatNumber(base.height)}</span>
+          <span>${escapeHtml(baseDetailText(base))}</span>
         </span>
         <button class="mini-icon-btn" type="button" data-delete-base="${escapeHtml(base.id)}" title="删除构件">×</button>
       </div>
@@ -1758,9 +1939,41 @@ function renderBaseForm() {
     return;
   }
   const shapeType = normalizedBaseShape(base);
+  const isWire = shapeType === 'wirebond';
+  const wireLayout = isWire ? getWireBondLayout(base) : null;
   const xLabel = shapeType === 'box' ? '长 X' : '直径 X';
   const yLabel = shapeType === 'box' ? '宽 Y' : '直径 Y';
   const zLabel = shapeType === 'sphere' ? '直径 Z' : '高 Z';
+  const dimensionFields = isWire
+    ? `
+      <div class="form-row" style="margin-top:8px">
+        <label class="field">
+          <span>线径</span>
+          <input class="input mono" data-base-field="width" type="number" min="0.01" step="0.01" value="${base.width}" />
+        </label>
+        <label class="field">
+          <span>弧高</span>
+          <input class="input mono" data-base-field="height" type="number" min="0.01" step="0.1" value="${base.height}" />
+        </label>
+      </div>
+      ${wireEndpointFields(wireLayout)}
+    `
+    : `
+      <div class="form-row three" style="margin-top:8px">
+        <label class="field">
+          <span>${xLabel}</span>
+          <input class="input mono" data-base-field="length" type="number" min="0.01" step="0.1" value="${base.length}" />
+        </label>
+        <label class="field">
+          <span>${yLabel}</span>
+          <input class="input mono" data-base-field="width" type="number" min="0.01" step="0.1" value="${base.width}" />
+        </label>
+        <label class="field">
+          <span>${zLabel}</span>
+          <input class="input mono" data-base-field="height" type="number" min="0.01" step="0.1" value="${base.height}" />
+        </label>
+      </div>
+    `;
   dom.baseInspector.innerHTML = `
     <div class="form-card">
       <div class="form-row">
@@ -1783,23 +1996,11 @@ function renderBaseForm() {
             <option value="box" ${shapeType === 'box' ? 'selected' : ''}>矩形体</option>
             <option value="cylinder" ${shapeType === 'cylinder' ? 'selected' : ''}>圆柱体</option>
             <option value="sphere" ${shapeType === 'sphere' ? 'selected' : ''}>球体</option>
+            <option value="wirebond" ${shapeType === 'wirebond' ? 'selected' : ''}>键合线</option>
           </select>
         </label>
       </div>
-      <div class="form-row three" style="margin-top:8px">
-        <label class="field">
-          <span>${xLabel}</span>
-          <input class="input mono" data-base-field="length" type="number" min="0.01" step="0.1" value="${base.length}" />
-        </label>
-        <label class="field">
-          <span>${yLabel}</span>
-          <input class="input mono" data-base-field="width" type="number" min="0.01" step="0.1" value="${base.width}" />
-        </label>
-        <label class="field">
-          <span>${zLabel}</span>
-          <input class="input mono" data-base-field="height" type="number" min="0.01" step="0.1" value="${base.height}" />
-        </label>
-      </div>
+      ${dimensionFields}
       <div class="form-row" style="margin-top:8px">
         <label class="field">
           <span>\u7b49\u6bd4\u7f29\u653e</span>
@@ -1821,7 +2022,7 @@ function renderBaseForm() {
       <p class="color-hint">可输入 HTML 颜色名（如 orange、lightblue）或 #FFA500</p>
     </div>
   `;
-  dom.baseDims.textContent = `${formatNumber(base.length)} × ${formatNumber(base.width)} × ${formatNumber(base.height)}`;
+  dom.baseDims.textContent = `${isWire ? '包络 ' : ''}${baseDimensionText(base)}`;
 }
 
 
@@ -1853,7 +2054,7 @@ function renderBasePreview(fit = false) {
     showDimensions: app.ui.showDimensions,
     dimensionFontScale: app.ui.dimensionFontScale,
   });
-  dom.baseDims.textContent = `${formatNumber(base.length)} × ${formatNumber(base.width)} × ${formatNumber(base.height)}`;
+  dom.baseDims.textContent = `${normalizedBaseShape(base) === 'wirebond' ? '包络 ' : ''}${baseDimensionText(base)}`;
 }
 
 
@@ -1877,7 +2078,7 @@ function renderCompositeSwitcher() {
 function renderBaseSelector() {
   const bases = app.snapshot.baseStructures;
   dom.baseSelect.innerHTML = bases.length
-    ? bases.map((base) => `<option value="${escapeHtml(base.id)}">${escapeHtml(base.name)} · ${formatNumber(base.length)}×${formatNumber(base.width)}×${formatNumber(base.height)}</option>`).join('')
+    ? bases.map((base) => `<option value="${escapeHtml(base.id)}">${escapeHtml(base.name)} · ${escapeHtml(baseDetailText(base))}</option>`).join('')
     : '<option value="">没有可用的基础构件</option>';
   dom.addInstanceBtn.disabled = !bases.length || !selectedComposite();
 }
@@ -2054,7 +2255,7 @@ function renderStackList() {
             <strong>${escapeHtml(item.name)}</strong>
             <span class="js-stack-pos">${hidden ? '已隐藏 · ' : ''}X ${formatNumber(displayStackCoord(item, metric, 'x'))} · Y ${formatNumber(displayStackCoord(item, metric, 'y'))}</span>
           </span>
-          <span class="z-badge ${app.snapshot.stackScene.autoStackZ ? 'is-auto' : ''}" data-stack-z="${escapeHtml(item.id)}">Z ${formatNumber(metric?.z ?? item.z)}</span>
+          <span class="z-badge ${app.snapshot.stackScene.autoStackZ ? 'is-auto' : ''} ${item.freePlacement ? 'is-free' : ''}" data-stack-z="${escapeHtml(item.id)}">${item.freePlacement ? '自由 · ' : ''}Z ${formatNumber(metric?.z ?? item.z)}</span>
           <span class="stack-row-actions">
             <button class="row-action" type="button" data-toggle-visible="${escapeHtml(item.id)}" title="${hidden ? '显示实例' : '隐藏实例'}" aria-label="${hidden ? '显示实例' : '隐藏实例'}">${hidden ? '◌' : '◉'}</button>
             <button class="row-action is-dimension ${dimensionsEnabled ? 'is-active' : ''}" type="button" data-toggle-dimensions="${escapeHtml(item.id)}" title="${dimensionsEnabled ? '关闭此实例的 XY 尺寸标注' : '显示此实例的 XY 尺寸标注'}" aria-label="${dimensionsEnabled ? '关闭此实例的 XY 尺寸标注' : '显示此实例的 XY 尺寸标注'}" aria-pressed="${dimensionsEnabled}">XY</button>
@@ -2083,13 +2284,17 @@ function renderStackDetail() {
   const source = app.snapshot.compositeStructures.find((composite) => composite.id === item.sourceId)
     || app.snapshot.baseStructures.find((base) => base.id === item.sourceId);
   const rotationZ = Number(item.rotationZ) || 0;
+  const canFreePlace = stackItemContainsWirebond(item);
+  const zLocked = scene.autoStackZ && !item.freePlacement;
   const hint = !metric?.valid
     ? '来源结构已缺失'
-    : scene.autoStackZ
-      ? metric.overlapCount
-        ? `自动 Z：落于 ${metric.overlapCount} 个重叠结构的最高顶面`
-        : '自动 Z：当前落在基准面'
-      : 'Z 手动模式：可在前 / 后 / 左 / 右视中拖动 Z';
+    : item.freePlacement
+      ? '自由摆放：X / Y / Z 均可拖动或输入，并允许与其它结构重叠'
+      : scene.autoStackZ
+        ? metric.overlapCount
+          ? `自动 Z：落于 ${metric.overlapCount} 个重叠结构的最高顶面`
+          : '自动 Z：当前落在基准面'
+        : 'Z 手动模式：可在前 / 后 / 左 / 右视中拖动 Z';
 
   dom.stackDetail.innerHTML = `
     <div class="stack-detail-head">
@@ -2103,7 +2308,7 @@ function renderStackDetail() {
     <div class="stack-detail-fields">
       <label class="coord-field" title="X 按${escapeHtml(stackCoordModeLabel())}输入"><span>X</span><input type="number" step="${app.ui.snap}" data-stack-field="x" value="${formatNumber(displayStackCoord(item, metric, 'x'), 3)}" /></label>
       <label class="coord-field" title="Y 按${escapeHtml(stackCoordModeLabel())}输入"><span>Y</span><input type="number" step="${app.ui.snap}" data-stack-field="y" value="${formatNumber(displayStackCoord(item, metric, 'y'), 3)}" /></label>
-      <label class="coord-field"><span>Z</span><input type="number" step="${app.ui.snap}" data-stack-field="z" value="${formatNumber(metric?.z ?? item.z, 3)}" ${scene.autoStackZ ? 'disabled title="自动 Z 已开启"' : ''} /></label>
+      <label class="coord-field"><span>Z</span><input type="number" step="${app.ui.snap}" data-stack-field="z" value="${formatNumber(metric?.z ?? item.z, 3)}" ${zLocked ? 'disabled title="自动 Z 已开启"' : ''} /></label>
     </div>
     <div class="stack-transform-row">
       <label class="stack-rotation-field">
@@ -2114,10 +2319,11 @@ function renderStackDetail() {
       </label>
       <label class="stack-check"><input type="checkbox" data-stack-field="visible" ${item.visible !== false ? 'checked' : ''} />显示</label>
       <label class="stack-check ${item.showDimensions !== false ? 'is-active' : ''}" title="仅控制此实例；仍受顶部 XY 尺寸总开关约束"><input type="checkbox" data-stack-field="showDimensions" ${item.showDimensions !== false ? 'checked' : ''} />XY</label>
+      ${canFreePlace ? `<label class="stack-check is-free ${item.freePlacement ? 'is-active' : ''}" title="开启后忽略自动 Z，不支撑其它结构，并允许与其它结构重叠"><input type="checkbox" data-stack-field="freePlacement" ${item.freePlacement ? 'checked' : ''} />自由摆放</label>` : ''}
       <label class="stack-check"><input type="checkbox" data-stack-field="mirrorX" ${item.mirrorX ? 'checked' : ''} />镜像 X</label>
       <label class="stack-check"><input type="checkbox" data-stack-field="mirrorY" ${item.mirrorY ? 'checked' : ''} />镜像 Y</label>
     </div>
-    <div class="detail-hint">${escapeHtml(hint)}${item.visible === false ? ' · 当前隐藏，仍参与自动 Z' : ''}${metric?.valid && !metric.supported && scene.autoStackZ ? ' · <strong>无重叠支撑</strong>' : ''}</div>
+    <div class="detail-hint">${escapeHtml(hint)}${item.visible === false ? (item.freePlacement ? ' · 当前隐藏' : ' · 当前隐藏，仍参与自动 Z') : ''}${metric?.valid && !metric.supported && scene.autoStackZ && !item.freePlacement ? ' · <strong>无重叠支撑</strong>' : ''}</div>
   `;
 }
 
@@ -2161,6 +2367,9 @@ function renderStackStage(fit = false) {
   }
   app.stages.stack.setZDisplayScale(app.ui.stackZScale);
   app.stages.stack.setAutoStackZ(app.snapshot.stackScene.autoStackZ);
+  app.stages.stack.setFreePlacementIds(
+    app.snapshot.stackScene.items.filter((item) => item.freePlacement).map((item) => item.id),
+  );
   app.stages.stack.setSnapStep(app.ui.snap);
   const dimensionIds = app.snapshot.stackScene.items
     .filter((item) => item.showDimensions !== false)
@@ -2193,13 +2402,15 @@ function updateStackStats(display) {
 function updateDragHint() {
   const view = app.ui.view;
   const auto = app.snapshot.stackScene.autoStackZ;
+  const free = selectedStackItem()?.freePlacement === true;
+  const freeZ = !auto || free;
   let text = '切换正交视角后拖动结构';
   if (view === 'top') text = '俯视拖动 X / Y · Z 自动重算';
   if (view === 'bottom') text = '仰视拖动 X / Y · Z 自动重算';
-  if (view === 'front') text = auto ? '前视拖动 X · Z 自动锁定' : '前视拖动 X / Z';
-  if (view === 'back') text = auto ? '后视拖动 X · Z 自动锁定' : '后视拖动 X / Z';
-  if (view === 'left') text = auto ? '左视拖动 Y · Z 自动锁定' : '左视拖动 Y / Z';
-  if (view === 'right') text = auto ? '右视拖动 Y · Z 自动锁定' : '右视拖动 Y / Z';
+  if (view === 'front') text = freeZ ? '前视拖动 X / Z' : '前视拖动 X · Z 自动锁定';
+  if (view === 'back') text = freeZ ? '后视拖动 X / Z' : '后视拖动 X · Z 自动锁定';
+  if (view === 'left') text = freeZ ? '左视拖动 Y / Z' : '左视拖动 Y · Z 自动锁定';
+  if (view === 'right') text = freeZ ? '右视拖动 Y / Z' : '右视拖动 Y · Z 自动锁定';
   dom.dragHint.textContent = text;
   dom.dragHint.classList.toggle('is-active', view !== 'perspective');
   dom.dragHint.classList.toggle('is-hidden', !app.snapshot.stackScene.items.length);
@@ -2217,7 +2428,7 @@ function refreshStackTexts() {
     const pos = row.querySelector('.js-stack-pos');
     if (pos) pos.textContent = `${item.visible === false ? '已隐藏 · ' : ''}X ${formatNumber(displayStackCoord(item, metric, 'x'))} · Y ${formatNumber(displayStackCoord(item, metric, 'y'))}`;
     const badge = row.querySelector('[data-stack-z]');
-    if (badge) badge.textContent = `Z ${formatNumber(metric?.z ?? item.z)}`;
+    if (badge) badge.textContent = `${item.freePlacement ? '自由 · ' : ''}Z ${formatNumber(metric?.z ?? item.z)}`;
   }
   const item = selectedStackItem();
   if (item) {
@@ -2238,7 +2449,9 @@ function handleStackDrag(itemId, changes) {
   if (!item) return;
   if (Number.isFinite(changes.x)) item.x = changes.x;
   if (Number.isFinite(changes.y)) item.y = changes.y;
-  if (Number.isFinite(changes.z) && !app.snapshot.stackScene.autoStackZ) item.z = changes.z;
+  if (Number.isFinite(changes.z) && (!app.snapshot.stackScene.autoStackZ || item.freePlacement)) {
+    item.z = changes.z;
+  }
   computeStack(app.snapshot);
   renderStackStage(false);
   refreshStackTexts();
@@ -2279,12 +2492,26 @@ function addBase(shapeType = normalizedBaseShape({ shapeType: dom.newBaseShape?.
     ? { length: 1.8, width: 1.8, height: 1.8 }
     : shapeType === 'cylinder'
       ? { length: 1.8, width: 1.8, height: 2.4 }
-      : { length: 2.4, width: 1.8, height: 1 };
+      : shapeType === 'wirebond'
+        ? { length: 3.2, width: 0.08, height: 0.9 }
+        : { length: 2.4, width: 1.8, height: 1 };
+  const wireFields = shapeType === 'wirebond'
+    ? (() => {
+        const layout = getWireBondLayout({ ...dimensions, shapeType });
+        return {
+          wireStart: { ...layout.rawStart },
+          wireEnd: { ...layout.rawEnd },
+        };
+      })()
+    : {};
   const base = {
     id: newId('base'),
     name: `${BASE_SHAPE_LABELS[shapeType]} ${String(sameShapeCount + 1).padStart(2, '0')}`,
     ...dimensions,
-    color: PALETTE[app.snapshot.baseStructures.length % PALETTE.length],
+    ...wireFields,
+    color: shapeType === 'wirebond'
+      ? '#D8A23B'
+      : PALETTE[app.snapshot.baseStructures.length % PALETTE.length],
     shapeType,
     notes: '',
     sortOrder: app.snapshot.baseStructures.length,
@@ -2380,6 +2607,18 @@ function applyBaseScale() {
     return;
   }
   const before = `${formatNumber(base.length)} \u00d7 ${formatNumber(base.width)} \u00d7 ${formatNumber(base.height)}`;
+  if (base.wireStart && base.wireEnd) {
+    const scaledPoints = [base.wireStart, base.wireEnd].map((point) => ({
+      x: Math.round(point.x * factor * 10000) / 10000,
+      y: Math.round(point.y * factor * 10000) / 10000,
+      z: Math.round(point.z * factor * 10000) / 10000,
+    }));
+    if (scaledPoints.some((point) => Math.abs(point.x) > 1000 || Math.abs(point.y) > 1000 || point.z > 1000)) {
+      toast('\u7f29\u653e\u540e\u7684\u7aef\u70b9\u5750\u6807\u8d85\u51fa 1000 \u8303\u56f4\uff0c\u8bf7\u8c03\u6574\u6bd4\u4f8b', 'error', 4200);
+      return;
+    }
+    [base.wireStart, base.wireEnd] = scaledPoints;
+  }
   Object.assign(base, next);
   refreshAfterBaseChange();
   renderBaseForm();
@@ -2416,6 +2655,25 @@ function bindBaseEvents() {
   dom.baseInspector.addEventListener('input', (event) => {
     const base = selectedBase();
     if (!base) return;
+    const wirePointKey = event.target.dataset.wirePoint;
+    if (wirePointKey) {
+      const axis = event.target.dataset.wireAxis;
+      const value = Number(event.target.value);
+      const valid = Number.isFinite(value)
+        && Math.abs(value) <= 1000
+        && (axis !== 'z' || value >= 0);
+      event.target.classList.toggle('is-invalid', !valid);
+      if (!valid) return;
+      if (!base.wireStart || !base.wireEnd) {
+        const layout = getWireBondLayout(base);
+        base.wireStart = { ...layout.rawStart };
+        base.wireEnd = { ...layout.rawEnd };
+      }
+      const target = wirePointKey === 'start' ? base.wireStart : base.wireEnd;
+      target[axis] = value;
+      refreshAfterBaseChange();
+      return;
+    }
     const field = event.target.dataset.baseField;
     if (!field) return;
 
@@ -2438,6 +2696,7 @@ function bindBaseEvents() {
 
     if (field === 'shapeType') {
       base.shapeType = normalizedBaseShape({ shapeType: event.target.value });
+      renderBaseForm();
       refreshAfterBaseChange();
       return;
     }
@@ -2470,6 +2729,21 @@ function bindBaseEvents() {
   dom.baseInspector.addEventListener('focusout', (event) => {
     const base = selectedBase();
     if (!base) return;
+    const wirePointKey = event.target.dataset.wirePoint;
+    if (wirePointKey) {
+      const axis = event.target.dataset.wireAxis;
+      const value = Number(event.target.value);
+      const valid = Number.isFinite(value)
+        && Math.abs(value) <= 1000
+        && (axis !== 'z' || value >= 0);
+      if (!valid) {
+        const layout = getWireBondLayout(base);
+        const point = wirePointKey === 'start' ? layout.rawStart : layout.rawEnd;
+        event.target.value = formatNumber(point[axis], 3);
+        event.target.classList.remove('is-invalid');
+      }
+      return;
+    }
     const field = event.target.dataset.baseField;
     if (!field) return;
     if (field === 'name' && !event.target.value.trim()) {
@@ -2728,6 +3002,7 @@ function addStackItem() {
     mirrorY: false,
     visible: true,
     showDimensions: true,
+    freePlacement: false,
     stackOrder: app.snapshot.stackScene.items.length,
   };
   app.snapshot.stackScene.items.push(item);
@@ -3001,6 +3276,20 @@ function bindStackEvents() {
       return;
     }
 
+    if (field === 'freePlacement') {
+      const currentDisplay = getStackDisplay(app.snapshot);
+      const currentMetric = currentDisplay.metrics.find((entry) => entry.item.id === item.id);
+      item.freePlacement = event.target.checked;
+      if (item.freePlacement) item.z = Number(currentMetric?.z ?? item.z) || 0;
+      computeStack(app.snapshot);
+      renderStackList();
+      renderStackDetail();
+      renderStackStage(false);
+      queueSnapshotSave();
+      setStatus(item.freePlacement ? `“${item.name}”已切换为自由摆放` : `“${item.name}”已恢复自动 Z`);
+      return;
+    }
+
     if (field === 'visible' || field === 'mirrorX' || field === 'mirrorY') {
       item[field] = event.target.checked;
       if (field !== 'visible') computeStack(app.snapshot);
@@ -3031,7 +3320,7 @@ function bindStackEvents() {
       return;
     }
     event.target.classList.remove('is-invalid');
-    if (field === 'z' && app.snapshot.stackScene.autoStackZ) return;
+    if (field === 'z' && app.snapshot.stackScene.autoStackZ && !item.freePlacement) return;
     const display = getStackDisplay(app.snapshot);
     const metric = display.metrics.find((entry) => entry.item.id === item.id);
     item[field] = field === 'x' || field === 'y'
@@ -3088,6 +3377,8 @@ function csvCell(value) {
 
 
 function baseRecordForExport(base) {
+  const isWire = normalizedBaseShape(base) === 'wirebond';
+  const layout = isWire ? getWireBondLayout(base) : null;
   return {
     name: base.name,
     length: base.length,
@@ -3095,13 +3386,33 @@ function baseRecordForExport(base) {
     height: base.height,
     color: base.color,
     shapeType: normalizedBaseShape(base),
+    wireStartX: layout ? layout.rawStart.x : '',
+    wireStartY: layout ? layout.rawStart.y : '',
+    wireStartZ: layout ? layout.rawStart.z : '',
+    wireEndX: layout ? layout.rawEnd.x : '',
+    wireEndY: layout ? layout.rawEnd.y : '',
+    wireEndZ: layout ? layout.rawEnd.z : '',
     notes: base.notes || '',
   };
 }
 
 
 function basesToCsv(bases) {
-  const headers = ['name', 'length', 'width', 'height', 'color', 'shapeType', 'notes'];
+  const headers = [
+    'name',
+    'length',
+    'width',
+    'height',
+    'color',
+    'shapeType',
+    'wireStartX',
+    'wireStartY',
+    'wireStartZ',
+    'wireEndX',
+    'wireEndY',
+    'wireEndZ',
+    'notes',
+  ];
   const rows = bases.map((base) => {
     const record = baseRecordForExport(base);
     return headers.map((key) => csvCell(record[key])).join(',');
@@ -3141,6 +3452,17 @@ function downloadBaseTemplate() {
       color: 'lightblue',
       shapeType: 'cylinder',
       notes: '\u652f\u6301 HTML \u989c\u8272\u540d',
+    },
+    {
+      name: '\u793a\u4f8b\u952e\u5408\u7ebf',
+      length: 3.2,
+      width: 0.08,
+      height: 0.9,
+      color: '#D8A23B',
+      shapeType: 'wirebond',
+      wireStart: { x: -1.56, y: 0, z: 0 },
+      wireEnd: { x: 1.56, y: 0, z: 0 },
+      notes: '\u4e24\u7aef\u5750\u6807 / \u7ebf\u5f84 / \u5f27\u9ad8',
     },
   ];
   downloadTextFile('struct-z-base-template.csv', basesToCsv(template), 'text/csv;charset=utf-8');
@@ -3584,6 +3906,110 @@ async function exportStackViewsPptx(button) {
 }
 
 
+const ROTATION_GIF_SIZE = 1200;
+const ROTATION_GIF_FRAME_DELAY_MS = 60;
+const ROTATION_GIF_ELEVATION = 35;
+const ROTATION_GIF_DEFAULT_SPEED = 1;
+const ROTATION_GIF_SPEED_PROFILES = [
+  { value: 0.25, label: '0.25\u00d7', frameCount: 216 },
+  { value: 0.33, label: '0.33\u00d7', frameCount: 162 },
+  { value: 0.4, label: '0.4\u00d7', frameCount: 135 },
+  { value: 0.5, label: '0.5\u00d7', frameCount: 108 },
+  { value: 0.6, label: '0.6\u00d7', frameCount: 90 },
+  { value: 0.75, label: '0.75\u00d7', frameCount: 72 },
+  { value: 1, label: '1\u00d7', frameCount: 54 },
+  { value: 1.25, label: '1.25\u00d7', frameCount: 43 },
+  { value: 1.5, label: '1.5\u00d7', frameCount: 36 },
+  { value: 2, label: '2\u00d7', frameCount: 27 },
+];
+const ROTATION_GIF_SPEED_BY_VALUE = new Map(
+  ROTATION_GIF_SPEED_PROFILES.map((profile) => [profile.value, profile]),
+);
+const LEGACY_GIF_DELAY_TO_SPEED = new Map([
+  [120, 0.5],
+  [80, 0.75],
+  [60, 1],
+  [40, 1.5],
+  [30, 2],
+]);
+
+
+function normalizeRotationGifSpeed(value) {
+  const speed = Number(value);
+  if (ROTATION_GIF_SPEED_BY_VALUE.has(speed)) return speed;
+  if (LEGACY_GIF_DELAY_TO_SPEED.has(speed)) return LEGACY_GIF_DELAY_TO_SPEED.get(speed);
+  return ROTATION_GIF_DEFAULT_SPEED;
+}
+
+
+function selectedRotationGifProfile() {
+  const speed = normalizeRotationGifSpeed(dom.rotationGifSpeed?.value);
+  return ROTATION_GIF_SPEED_BY_VALUE.get(speed)
+    ?? ROTATION_GIF_SPEED_BY_VALUE.get(ROTATION_GIF_DEFAULT_SPEED);
+}
+
+
+function rotationGifDurationLabel(frameCount) {
+  const seconds = (frameCount * ROTATION_GIF_FRAME_DELAY_MS) / 1000;
+  return `${Number(seconds.toFixed(2))} 秒`;
+}
+
+
+async function exportStackRotationGif(button) {
+  if (!app.snapshot.stackScene.items.length) {
+    toast('堆叠场为空，请先加入组合结构', 'error', 3600);
+    return;
+  }
+  const label = button.textContent;
+  const stage = app.stages.stack;
+  const pose = stage.capturePose();
+  const speedProfile = selectedRotationGifProfile();
+  const frameCount = speedProfile.frameCount;
+  button.disabled = true;
+  try {
+    await flushSave();
+    const frames = [];
+    for (let index = 0; index < frameCount; index += 1) {
+      const azimuth = (index * 360) / frameCount;
+      stage.setObliqueView(azimuth, ROTATION_GIF_ELEVATION, {
+        aspect: 1,
+        framePadding: 1.18,
+      });
+      stage.renderFrame();
+      const capture = normalizeCapture(stage.captureAnimationFrame({
+        width: ROTATION_GIF_SIZE,
+        height: ROTATION_GIF_SIZE,
+        shadows: true,
+      }));
+      frames.push(capture.dataUrl);
+      button.textContent = `渲染旋转 ${index + 1}/${frameCount}…`;
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    }
+    stage.restorePose(pose);
+    stage.renderFrame();
+    button.textContent = '编码高清晰 GIF…';
+    await downloadRotationGif({
+      projectName: app.snapshot.project.name,
+      exportedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+      frameDelayMs: ROTATION_GIF_FRAME_DELAY_MS,
+      frames,
+    });
+    toast('高清晰旋转 GIF 已导出', 'success');
+    setStatus(
+      `已导出 ${ROTATION_GIF_SIZE} × ${ROTATION_GIF_SIZE}、${frameCount} 帧旋转 GIF，`
+      + `${ROTATION_GIF_FRAME_DELAY_MS} ms/帧（${speedProfile.label}，约 ${rotationGifDurationLabel(frameCount)}）`,
+    );
+  } catch (error) {
+    toast(`旋转 GIF 导出失败：${error.message}`, 'error', 6000);
+  } finally {
+    stage.restorePose(pose);
+    stage.renderFrame();
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+
 function bindHeaderEvents() {
   dom.projectName.addEventListener('input', () => {
     const value = dom.projectName.value;
@@ -3634,6 +4060,14 @@ function bindHeaderEvents() {
   });
   $('views-pptx-btn').addEventListener('click', (event) => {
     exportStackViewsPptx(event.currentTarget);
+  });
+  $('rotation-gif-btn').addEventListener('click', (event) => {
+    exportStackRotationGif(event.currentTarget);
+  });
+  dom.rotationGifSpeed?.addEventListener('change', (event) => {
+    const speed = normalizeRotationGifSpeed(event.target.value);
+    event.target.value = String(speed);
+    localStorage.setItem('structz-gif-speed', String(speed));
   });
   $('db-btn').addEventListener('click', () => {
     downloadDatabase();
@@ -3708,11 +4142,22 @@ async function init() {
   app.ui.dimensionFontScale = normalizeDimensionFontScale(
     localStorage.getItem('structz-dimension-font-scale') ?? 1,
   );
+  if (dom.rotationGifSpeed) {
+    const savedSpeed = localStorage.getItem('structz-gif-speed');
+    const legacyDelay = localStorage.getItem('structz-gif-frame-delay');
+    const speed = normalizeRotationGifSpeed(savedSpeed ?? legacyDelay);
+    dom.rotationGifSpeed.value = String(speed);
+    if (!savedSpeed && legacyDelay) {
+      localStorage.setItem('structz-gif-speed', String(speed));
+      localStorage.removeItem('structz-gif-frame-delay');
+    }
+  }
   applyUIFontScale(
     localStorage.getItem('structz-ui-font-scale') ?? DEFAULT_UI_FONT_SCALE,
   );
   setupStages();
   setupSplitters();
+  setupStackRowResizer();
   setupSaveStatus();
   bindEvents();
   exposeDebugApi();

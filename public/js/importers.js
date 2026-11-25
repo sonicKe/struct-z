@@ -29,6 +29,13 @@ function normalizeShapeType(value) {
     '球': 'sphere',
     '球体': 'sphere',
     '椭球': 'sphere',
+    wirebond: 'wirebond',
+    bondwire: 'wirebond',
+    'bond-wire': 'wirebond',
+    wire: 'wirebond',
+    '键合线': 'wirebond',
+    '焊线': 'wirebond',
+    '引线': 'wirebond',
   };
   return aliases[shape] || (BASE_SHAPE_TYPES.includes(shape) ? shape : 'box');
 }
@@ -88,6 +95,47 @@ function pick(record, keys) {
 }
 
 
+function numberInRange(value, label, min, max) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < min || number > max) {
+    throw new Error(`${label}必须在 ${min} 到 ${max} 之间`);
+  }
+  return number;
+}
+
+
+function parseWirePoint(record, prefix, label) {
+  const nested = pick(record, prefix === 'start'
+    ? ['wireStart', 'wire_start', 'start', '起点']
+    : ['wireEnd', 'wire_end', 'end', '终点']);
+  const source = nested && typeof nested === 'object' ? nested : record;
+  const flatKeys = prefix === 'start'
+    ? {
+        x: ['wireStartX', 'wire_start_x', 'startX', '起点X'],
+        y: ['wireStartY', 'wire_start_y', 'startY', '起点Y'],
+        z: ['wireStartZ', 'wire_start_z', 'startZ', '起点Z'],
+      }
+    : {
+        x: ['wireEndX', 'wire_end_x', 'endX', '终点X'],
+        y: ['wireEndY', 'wire_end_y', 'endY', '终点Y'],
+        z: ['wireEndZ', 'wire_end_z', 'endZ', '终点Z'],
+      };
+  const raw = {
+    x: pick(source, ['x', 'X', ...flatKeys.x]),
+    y: pick(source, ['y', 'Y', ...flatKeys.y]),
+    z: pick(source, ['z', 'Z', ...flatKeys.z]),
+  };
+  const provided = Object.values(raw).filter((value) => value !== undefined).length;
+  if (provided === 0) return null;
+  if (provided !== 3) throw new Error(`键合线${label}必须同时提供 X / Y / Z`);
+  return {
+    x: numberInRange(raw.x, `键合线${label} X`, -1000, 1000),
+    y: numberInRange(raw.y, `键合线${label} Y`, -1000, 1000),
+    z: numberInRange(raw.z, `键合线${label} Z`, 0, 1000),
+  };
+}
+
+
 function baseFromRecord(record, index, existingNames) {
   const fallbackName = `导入构件 ${String(index + 1).padStart(2, '0')}`;
   let name = String(pick(record, ['name', '名称', 'Name']) || fallbackName).trim();
@@ -98,6 +146,12 @@ function baseFromRecord(record, index, existingNames) {
     name = `${name} ${suffix}`;
   }
   existingNames.add(name);
+
+  const wireStart = parseWirePoint(record, 'start', `“${name}”起点`);
+  const wireEnd = parseWirePoint(record, 'end', `“${name}”终点`);
+  if ((wireStart === null) !== (wireEnd === null)) {
+    throw new Error(`键合线“${name}”的起点和终点必须同时提供`);
+  }
 
   return {
     id: newId('base'),
@@ -110,6 +164,7 @@ function baseFromRecord(record, index, existingNames) {
       pick(record, ['shapeType', 'shape_type', 'shape', 'type', '形状', '类型']),
     ),
     notes: String(pick(record, ['notes', '备注', 'description']) || ''),
+    ...(wireStart && wireEnd ? { wireStart, wireEnd } : {}),
     sortOrder: 0,
   };
 }

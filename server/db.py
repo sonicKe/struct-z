@@ -35,6 +35,28 @@ def new_record_id(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex[:12]}"
 
 
+def _read_wire_point(raw: str | None) -> dict[str, float] | None:
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _write_wire_point(point: object | None) -> str:
+    if point is None:
+        return ""
+    if hasattr(point, "model_dump"):
+        payload = point.model_dump()
+    elif isinstance(point, dict):
+        payload = point
+    else:
+        return ""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def scene_id_for_project(project_id: str) -> str:
     return SCENE_ID if project_id == PROJECT_ID else f"{project_id}-scene"
 
@@ -55,6 +77,8 @@ CREATE TABLE IF NOT EXISTS base_structures (
     height REAL NOT NULL CHECK (height > 0),
     color TEXT NOT NULL,
     shape_type TEXT NOT NULL DEFAULT 'box',
+    wire_start_json TEXT NOT NULL DEFAULT '',
+    wire_end_json TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0
 );
@@ -102,6 +126,7 @@ CREATE TABLE IF NOT EXISTS stack_items (
     mirror_y INTEGER NOT NULL DEFAULT 0,
     visible INTEGER NOT NULL DEFAULT 1,
     show_dimensions INTEGER NOT NULL DEFAULT 1,
+    free_placement INTEGER NOT NULL DEFAULT 0,
     stack_order INTEGER NOT NULL DEFAULT 0
 );
 
@@ -217,6 +242,7 @@ def _apply_user_schema_migrations(conn: sqlite3.Connection) -> None:
             "mirror_y": "ALTER TABLE stack_items ADD COLUMN mirror_y INTEGER NOT NULL DEFAULT 0",
             "visible": "ALTER TABLE stack_items ADD COLUMN visible INTEGER NOT NULL DEFAULT 1",
             "show_dimensions": "ALTER TABLE stack_items ADD COLUMN show_dimensions INTEGER NOT NULL DEFAULT 1",
+            "free_placement": "ALTER TABLE stack_items ADD COLUMN free_placement INTEGER NOT NULL DEFAULT 0",
         }
         for column, statement in migrations.items():
             if column not in stack_columns:
@@ -225,10 +251,14 @@ def _apply_user_schema_migrations(conn: sqlite3.Connection) -> None:
         base_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(base_structures)").fetchall()
         }
-        if "shape_type" not in base_columns:
-            conn.execute(
-                "ALTER TABLE base_structures ADD COLUMN shape_type TEXT NOT NULL DEFAULT 'box'"
-            )
+        base_migrations = {
+            "shape_type": "ALTER TABLE base_structures ADD COLUMN shape_type TEXT NOT NULL DEFAULT 'box'",
+            "wire_start_json": "ALTER TABLE base_structures ADD COLUMN wire_start_json TEXT NOT NULL DEFAULT ''",
+            "wire_end_json": "ALTER TABLE base_structures ADD COLUMN wire_end_json TEXT NOT NULL DEFAULT ''",
+        }
+        for column, statement in base_migrations.items():
+            if column not in base_columns:
+                conn.execute(statement)
 
 
 def _apply_shared_schema_migrations(conn: sqlite3.Connection) -> None:
@@ -391,6 +421,8 @@ def _load_snapshot_from_conn(
                 height=row["height"],
                 color=row["color"],
                 shapeType=row["shape_type"],
+                wireStart=_read_wire_point(row["wire_start_json"]),
+                wireEnd=_read_wire_point(row["wire_end_json"]),
                 notes=row["notes"],
                 sortOrder=row["sort_order"],
             )
@@ -426,6 +458,7 @@ def _load_snapshot_from_conn(
                     mirrorY=bool(row["mirror_y"]),
                     visible=bool(row["visible"]),
                     showDimensions=bool(row["show_dimensions"]),
+                    freePlacement=bool(row["free_placement"]),
                     stackOrder=row["stack_order"],
                 )
                 for row in item_rows
@@ -477,8 +510,9 @@ def save_snapshot(
             conn.execute(
                 """
                 INSERT INTO base_structures
-                    (id, project_id, name, length, width, height, color, shape_type, notes, sort_order)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, project_id, name, length, width, height, color, shape_type,
+                     wire_start_json, wire_end_json, notes, sort_order)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     base.id,
@@ -489,6 +523,8 @@ def save_snapshot(
                     base.height,
                     base.color,
                     base.shapeType,
+                    _write_wire_point(base.wireStart),
+                    _write_wire_point(base.wireEnd),
                     base.notes,
                     base.sortOrder,
                 ),
@@ -548,8 +584,8 @@ def save_snapshot(
                 """
                 INSERT INTO stack_items
                     (id, scene_id, name, source_type, source_id, x, y, z, rotation_z,
-                     mirror_x, mirror_y, visible, show_dimensions, stack_order)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     mirror_x, mirror_y, visible, show_dimensions, free_placement, stack_order)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item.id,
@@ -565,6 +601,7 @@ def save_snapshot(
                     int(item.mirrorY),
                     int(item.visible),
                     int(item.showDimensions),
+                    int(item.freePlacement),
                     item.stackOrder,
                 ),
             )
@@ -791,34 +828,72 @@ def initialize_user_databases() -> None:
         init_user_db(username)
 
 
-def _shared_composite_summary(
-    composite: CompositeStructure,
-    bases: list[BaseStructure],
-) -> tuple[float, float, float, str]:
-    base_by_id = {base.id: base for base in bases}
-    min_x = math.inf
-    max_x = -math.inf
-    min_y = math.inf
-    max_y = -math.inf
-    min_z = math.inf
-    max_z = -math.inf
+def _base_local_bounds(
+    base: BaseStructure,
+) -> tuple[float, float, float, float, float, float]:
+    if base.shapeType != "wirebond":
+        return (
+            -float(base.length) / 2,
+            -float(base.width) / 2,
+            0.0,
+            float(base.length) / 2,
+            float(base.width) / 2,
+            float(base.height),
+        )
 
-    for instance in composite.instances:
-        base = base_by_id[instance.baseStructureId]
-        angle = math.radians(float(instance.rotationZ) or 0)
-        cos = abs(math.cos(angle))
-        sin = abs(math.sin(angle))
-        extent_x = cos * base.length + sin * base.width
-        extent_y = sin * base.length + cos * base.width
-        min_x = min(min_x, instance.x - extent_x / 2)
-        max_x = max(max_x, instance.x + extent_x / 2)
-        min_y = min(min_y, instance.y - extent_y / 2)
-        max_y = max(max_y, instance.y + extent_y / 2)
-        min_z = min(min_z, instance.z)
-        max_z = max(max_z, instance.z + base.height)
+    length = max(0.001, float(base.length))
+    diameter = max(0.001, float(base.width))
+    radius = diameter / 2
+    explicit_endpoints = base.wireStart is not None and base.wireEnd is not None
+    rise = max(
+        0.0,
+        float(base.height) - (0.0 if explicit_endpoints else diameter),
+    )
+    if explicit_endpoints:
+        start = (base.wireStart.x, base.wireStart.y, base.wireStart.z)
+        end = (base.wireEnd.x, base.wireEnd.y, base.wireEnd.z)
+    else:
+        start = (-max(0.0, length / 2 - radius), 0.0, 0.0)
+        end = (max(0.0, length / 2 - radius), 0.0, 0.0)
 
-    first_base = base_by_id[composite.instances[0].baseStructureId]
-    return max_x - min_x, max_y - min_y, max_z - min_z, first_base.color
+    control_z = []
+    for t, lift in ((0.0, 0.0), (0.25, 0.76), (0.5, 1.0), (0.75, 0.76), (1.0, 0.0)):
+        control_z.append(start[2] + (end[2] - start[2]) * t + radius + rise * lift)
+    return (
+        min(start[0], end[0]) - radius,
+        min(start[1], end[1]) - radius,
+        min(start[2], end[2]),
+        max(start[0], end[0]) + radius,
+        max(start[1], end[1]) + radius,
+        max(control_z) + radius,
+    )
+
+
+def _transform_local_bounds(
+    bounds: tuple[float, float, float, float, float, float],
+    x: float,
+    y: float,
+    z: float,
+    rotation_z: float,
+) -> tuple[float, float, float, float, float, float]:
+    min_x, min_y, min_z, max_x, max_y, max_z = bounds
+    angle = math.radians(float(rotation_z) or 0)
+    cos = math.cos(angle)
+    sin = math.sin(angle)
+    world_x: list[float] = []
+    world_y: list[float] = []
+    for local_x in (min_x, max_x):
+        for local_y in (min_y, max_y):
+            world_x.append(x + local_x * cos - local_y * sin)
+            world_y.append(y + local_x * sin + local_y * cos)
+    return (
+        min(world_x),
+        min(world_y),
+        z + min_z,
+        max(world_x),
+        max(world_y),
+        z + max_z,
+    )
 
 
 def _shared_composite_bounds(
@@ -835,20 +910,33 @@ def _shared_composite_bounds(
 
     for instance in composite.instances:
         base = base_by_id[instance.baseStructureId]
-        angle = math.radians(float(instance.rotationZ) or 0)
-        cos = abs(math.cos(angle))
-        sin = abs(math.sin(angle))
-        extent_x = cos * base.length + sin * base.width
-        extent_y = sin * base.length + cos * base.width
-        min_x = min(min_x, instance.x - extent_x / 2)
-        max_x = max(max_x, instance.x + extent_x / 2)
-        min_y = min(min_y, instance.y - extent_y / 2)
-        max_y = max(max_y, instance.y + extent_y / 2)
-        min_z = min(min_z, instance.z)
-        max_z = max(max_z, instance.z + base.height)
+        bounds = _transform_local_bounds(
+            _base_local_bounds(base),
+            float(instance.x),
+            float(instance.y),
+            float(instance.z),
+            float(instance.rotationZ),
+        )
+        min_x = min(min_x, bounds[0])
+        min_y = min(min_y, bounds[1])
+        min_z = min(min_z, bounds[2])
+        max_x = max(max_x, bounds[3])
+        max_y = max(max_y, bounds[4])
+        max_z = max(max_z, bounds[5])
 
     first_base = base_by_id[composite.instances[0].baseStructureId]
     return min_x, min_y, min_z, max_x, max_y, max_z, first_base.color
+
+
+def _shared_composite_summary(
+    composite: CompositeStructure,
+    bases: list[BaseStructure],
+) -> tuple[float, float, float, str]:
+    min_x, min_y, min_z, max_x, max_y, max_z, color = _shared_composite_bounds(
+        composite,
+        bases,
+    )
+    return max_x - min_x, max_y - min_y, max_z - min_z, color
 
 
 def _shared_stack_summary(
@@ -869,12 +957,14 @@ def _shared_stack_summary(
     for index, item in enumerate(scene.items):
         if item.sourceType == "base":
             base = base_by_id[item.sourceId]
-            source_min_x = -base.length / 2
-            source_max_x = base.length / 2
-            source_min_y = -base.width / 2
-            source_max_y = base.width / 2
-            source_min_z = 0
-            source_max_z = base.height
+            (
+                source_min_x,
+                source_min_y,
+                source_min_z,
+                source_max_x,
+                source_max_y,
+                source_max_z,
+            ) = _base_local_bounds(base)
             item_color = base.color
         else:
             composite = composite_by_id[item.sourceId]
@@ -899,8 +989,8 @@ def _shared_stack_summary(
         max_x = max(max_x, item.x + extent_x / 2)
         min_y = min(min_y, item.y - extent_y / 2)
         max_y = max(max_y, item.y + extent_y / 2)
-        min_z = min(min_z, item.z + source_min_z)
-        max_z = max(max_z, item.z + source_max_z)
+        min_z = min(min_z, item.z)
+        max_z = max(max_z, item.z + source_max_z - source_min_z)
         if index == 0:
             color = item_color
 
@@ -962,9 +1052,12 @@ def _shared_component_from_row(row: sqlite3.Row, username: str) -> SharedCompone
             stackScene=scene,
             **common,
         )
+    payload = json.loads(row["payload_json"] or "{}")
     return SharedComponent(
         kind="base",
         shapeType=row["shape_type"],
+        wireStart=payload.get("wireStart"),
+        wireEnd=payload.get("wireEnd"),
         baseStructures=[],
         compositeStructure=None,
         compositeStructures=[],
@@ -1002,6 +1095,15 @@ def upsert_shared_component(
         color = data.color
         shape_type = data.shapeType
         notes = data.notes
+        if data.wireStart is not None and data.wireEnd is not None:
+            payload_json = json.dumps(
+                {
+                    "wireStart": data.wireStart.model_dump(mode="json"),
+                    "wireEnd": data.wireEnd.model_dump(mode="json"),
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
     elif data.kind == "composite":
         if data.compositeStructure is None:
             raise ValueError("\u7ec4\u5408\u7ed3\u6784\u5171\u4eab\u7f3a\u5c11\u6570\u636e")

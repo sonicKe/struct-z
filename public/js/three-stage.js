@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { clamp, snapValue } from './geometry.js';
+import { clamp, getWireBondLayout, snapValue } from './geometry.js';
 
 
 const ACCENT = 0xe15632;
@@ -13,7 +13,7 @@ const AXIS_COLORS = {
 const DIMENSION_COLOR = 0x2b2c26;
 const DIMENSION_SELECTED_COLOR = 0xe15632;
 const DRAG_START_DISTANCE = 4;
-const SHAPE_TYPES = new Set(['box', 'sphere', 'cylinder']);
+const SHAPE_TYPES = new Set(['box', 'sphere', 'cylinder', 'wirebond']);
 const ORTHOGRAPHIC_VIEWS = new Set(['top', 'bottom', 'front', 'back', 'left', 'right']);
 
 
@@ -67,6 +67,22 @@ function createBaseGeometry(box) {
     return { geometry, shapeType };
   }
 
+  if (shapeType === 'wirebond') {
+    const layout = getWireBondLayout(box, {
+      diameter: box.wireDiameter,
+      rise: box.wireRise,
+      mirrorX: box.mirrorX,
+      mirrorY: box.mirrorY,
+    });
+    const curve = new THREE.CatmullRomCurve3(
+      layout.points.map((point) => new THREE.Vector3(point.x, point.y, point.z)),
+      false,
+      'centripetal',
+    );
+    const geometry = new THREE.TubeGeometry(curve, 96, layout.radius, 14, false);
+    return { geometry, shapeType };
+  }
+
   const radius = Math.min(0.045, length * 0.07, width * 0.07, height * 0.08);
   const geometry = radius > 0.006
     ? new RoundedBoxGeometry(length, width, height, 2, radius)
@@ -76,7 +92,7 @@ function createBaseGeometry(box) {
 
 
 function createBaseEdgeGeometry(shapeType, geometry, box) {
-  if (shapeType === 'sphere') return null;
+  if (shapeType === 'sphere' || shapeType === 'wirebond') return null;
   if (shapeType === 'cylinder') return new THREE.EdgesGeometry(geometry, 30);
 
   const edgeSource = new THREE.BoxGeometry(
@@ -295,6 +311,7 @@ export class ThreeStage {
     this.showDimensions = Boolean(options.showDimensions);
     this.dimensionFontScale = normalizeDimensionFontScale(options.dimensionFontScale);
     this.dimensionIds = null;
+    this.freePlacementIds = new Set();
     this.selectedId = null;
     this.onSelect = options.onSelect || (() => {});
     this.onDrag = options.onDrag || (() => {});
@@ -514,14 +531,35 @@ export class ThreeStage {
     let maxY = -Infinity;
     let maxZ = -Infinity;
     for (const box of boxes) {
-      const halfX = (box.extents?.x || box.length) / 2;
-      const halfY = (box.extents?.y || box.width) / 2;
-      minX = Math.min(minX, box.x - halfX);
-      maxX = Math.max(maxX, box.x + halfX);
-      minY = Math.min(minY, box.y - halfY);
-      maxY = Math.max(maxY, box.y + halfY);
-      minZ = Math.min(minZ, box.z);
-      maxZ = Math.max(maxZ, box.z + box.height);
+      const localBounds = box.localBounds || {
+        minX: -(box.extents?.x || box.length) / 2,
+        maxX: (box.extents?.x || box.length) / 2,
+        minY: -(box.extents?.y || box.width) / 2,
+        maxY: (box.extents?.y || box.width) / 2,
+        minZ: 0,
+        maxZ: box.height,
+      };
+      const mirrorX = box.mirrorX ? -1 : 1;
+      const mirrorY = box.mirrorY ? -1 : 1;
+      const angle = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
+      const corners = [
+        [localBounds.minX * mirrorX, localBounds.minY * mirrorY],
+        [localBounds.maxX * mirrorX, localBounds.minY * mirrorY],
+        [localBounds.maxX * mirrorX, localBounds.maxY * mirrorY],
+        [localBounds.minX * mirrorX, localBounds.maxY * mirrorY],
+      ];
+      for (const [localX, localY] of corners) {
+        const rotatedX = localX * Math.cos(angle) - localY * Math.sin(angle);
+        const rotatedY = localX * Math.sin(angle) + localY * Math.cos(angle);
+        minX = Math.min(minX, box.x + rotatedX);
+        maxX = Math.max(maxX, box.x + rotatedX);
+        minY = Math.min(minY, box.y + rotatedY);
+        maxY = Math.max(maxY, box.y + rotatedY);
+      }
+      const localMinZ = Number.isFinite(localBounds.minZ) ? localBounds.minZ : 0;
+      const localMaxZ = Number.isFinite(localBounds.maxZ) ? localBounds.maxZ : box.height;
+      minZ = Math.min(minZ, box.z + localMinZ);
+      maxZ = Math.max(maxZ, box.z + localMaxZ);
     }
     return {
       minX,
@@ -567,11 +605,15 @@ export class ThreeStage {
       const { geometry, shapeType } = createBaseGeometry(box);
       const material = new THREE.MeshStandardMaterial({
         color: new THREE.Color(box.color || '#B9B3A5'),
-        roughness: 0.63,
-        metalness: 0.015,
+        roughness: shapeType === 'wirebond' ? 0.34 : 0.63,
+        metalness: shapeType === 'wirebond' ? 0.42 : 0.015,
       });
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.set(box.x, box.y, box.z + box.height / 2);
+      mesh.position.set(
+        box.x,
+        box.y,
+        shapeType === 'wirebond' ? box.z : box.z + box.height / 2,
+      );
       mesh.rotation.z = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -752,6 +794,11 @@ export class ThreeStage {
 
   setAutoStackZ(enabled) {
     this.autoStackZ = Boolean(enabled);
+  }
+
+
+  setFreePlacementIds(itemIds = []) {
+    this.freePlacementIds = new Set(itemIds);
   }
 
 
@@ -992,6 +1039,81 @@ export class ThreeStage {
   }
 
 
+  captureAnimationFrame({ width = 1200, height = 1200, shadows = true } = {}) {
+    const targetWidth = Math.max(1, Math.floor(width));
+    const targetHeight = Math.max(1, Math.floor(height));
+    const rendererSize = new THREE.Vector2();
+    this.renderer.getSize(rendererSize);
+    const oldPixelRatio = this.renderer.getPixelRatio();
+    const oldPerspectiveAspect = this.perspectiveCamera.aspect;
+    const oldOrtho = {
+      left: this.orthoCamera.left,
+      right: this.orthoCamera.right,
+      top: this.orthoCamera.top,
+      bottom: this.orthoCamera.bottom,
+    };
+    const selectionVisible = this.selectionHelper.visible;
+    const gridVisible = this.grid?.visible;
+    const axesVisible = this.axes?.visible;
+    const dimensionsVisible = this.dimensionLayer?.visible;
+    const shadowsEnabled = this.renderer.shadowMap.enabled;
+    const shadowPlaneVisible = this.shadowPlane?.visible;
+    const aspect = targetWidth / targetHeight;
+
+    try {
+      this.selectionHelper.visible = false;
+      if (this.grid) this.grid.visible = false;
+      if (this.axes) this.axes.visible = false;
+      if (this.dimensionLayer) this.dimensionLayer.visible = false;
+      if (!shadows) {
+        this.renderer.shadowMap.enabled = false;
+        if (this.shadowPlane) this.shadowPlane.visible = false;
+      }
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(targetWidth, targetHeight, false);
+      this.perspectiveCamera.aspect = aspect;
+      this.perspectiveCamera.updateProjectionMatrix();
+      if (this.activeCamera === this.orthoCamera) {
+        const halfHeight = (oldOrtho.top - oldOrtho.bottom) / 2;
+        const halfWidth = halfHeight * aspect;
+        this.orthoCamera.left = -halfWidth;
+        this.orthoCamera.right = halfWidth;
+        this.orthoCamera.updateProjectionMatrix();
+      }
+      this.renderer.render(this.scene, this.activeCamera);
+
+      const output = document.createElement('canvas');
+      output.width = targetWidth;
+      output.height = targetHeight;
+      const context = output.getContext('2d');
+      context.fillStyle = '#EEE9DE';
+      context.fillRect(0, 0, targetWidth, targetHeight);
+      context.drawImage(this.canvas, 0, 0, targetWidth, targetHeight);
+      return {
+        dataUrl: output.toDataURL('image/png'),
+        width: targetWidth,
+        height: targetHeight,
+      };
+    } finally {
+      this.selectionHelper.visible = selectionVisible;
+      if (this.grid) this.grid.visible = gridVisible;
+      if (this.axes) this.axes.visible = axesVisible;
+      if (this.dimensionLayer) this.dimensionLayer.visible = dimensionsVisible;
+      this.renderer.shadowMap.enabled = shadowsEnabled;
+      if (this.shadowPlane) this.shadowPlane.visible = shadowPlaneVisible;
+      this.perspectiveCamera.aspect = oldPerspectiveAspect;
+      this.perspectiveCamera.updateProjectionMatrix();
+      this.orthoCamera.left = oldOrtho.left;
+      this.orthoCamera.right = oldOrtho.right;
+      this.orthoCamera.top = oldOrtho.top;
+      this.orthoCamera.bottom = oldOrtho.bottom;
+      this.orthoCamera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(oldPixelRatio);
+      this.renderer.setSize(rendererSize.x, rendererSize.y, false);
+    }
+  }
+
+
   bindEvents() {
     this.canvas.style.touchAction = 'none';
     this.canvas.addEventListener('pointerdown', (event) => this.onPointerDown(event));
@@ -1107,7 +1229,7 @@ export class ThreeStage {
       changes.y = snapValue(this.drag.anchor.y + dy, this.snapStep, snap);
     } else if (this.drag.view === 'front' || this.drag.view === 'back') {
       changes.x = snapValue(this.drag.anchor.x + dx, this.snapStep, snap);
-      if (!this.autoStackZ) {
+      if (!this.autoStackZ || this.freePlacementIds.has(this.drag.itemId)) {
         changes.z = snapValue(
           this.drag.anchor.z + dz / this.zDisplayScale,
           this.snapStep,
@@ -1116,7 +1238,7 @@ export class ThreeStage {
       }
     } else if (this.drag.view === 'left' || this.drag.view === 'right') {
       changes.y = snapValue(this.drag.anchor.y + dy, this.snapStep, snap);
-      if (!this.autoStackZ) {
+      if (!this.autoStackZ || this.freePlacementIds.has(this.drag.itemId)) {
         changes.z = snapValue(
           this.drag.anchor.z + dz / this.zDisplayScale,
           this.snapStep,

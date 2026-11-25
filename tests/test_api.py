@@ -10,6 +10,7 @@ import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
 from pptx import Presentation
 
 import server.db as db
@@ -375,6 +376,70 @@ def test_shared_components_are_global_and_update_by_name(client: TestClient) -> 
     assert components[0]["editable"] is True
 
 
+def test_shared_wirebond_endpoints_round_trip(client: TestClient) -> None:
+    wire = {
+        "kind": "base",
+        "name": "共享键合线",
+        "length": 3.2,
+        "width": 0.08,
+        "height": 0.9,
+        "color": "#D8A23B",
+        "shapeType": "wirebond",
+        "wireStart": {"x": -1.35, "y": 0.3, "z": 0.1},
+        "wireEnd": {"x": 1.4, "y": -0.45, "z": 0.35},
+        "notes": "两端坐标共享",
+    }
+    created = client.post("/api/shared-components", json=wire)
+    assert created.status_code == 200, created.text
+    component = created.json()
+    assert component["wireStart"] == wire["wireStart"]
+    assert component["wireEnd"] == wire["wireEnd"]
+
+    listed = client.get("/api/shared-components").json()["components"]
+    shared_wire = next(item for item in listed if item["name"] == wire["name"])
+    assert shared_wire["wireStart"] == wire["wireStart"]
+    assert shared_wire["wireEnd"] == wire["wireEnd"]
+
+    composite_payload = {
+        "kind": "composite",
+        "name": "共享键合线组合",
+        "baseStructures": [
+            {
+                "id": "shared-wire-base",
+                **{key: value for key, value in wire.items() if key != "kind"},
+                "sortOrder": 0,
+            }
+        ],
+        "compositeStructure": {
+            "id": "shared-wire-composite",
+            "name": "共享键合线组合",
+            "instances": [
+                {
+                    "id": "shared-wire-instance",
+                    "name": "焊线",
+                    "baseStructureId": "shared-wire-base",
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "rotationZ": 0,
+                    "sortOrder": 0,
+                }
+            ],
+        },
+    }
+    composite = client.post("/api/shared-components", json=composite_payload)
+    assert composite.status_code == 200, composite.text
+    composite_data = composite.json()
+    assert composite_data["baseStructures"][0]["wireStart"] == wire["wireStart"]
+    assert composite_data["baseStructures"][0]["wireEnd"] == wire["wireEnd"]
+    assert composite_data["length"] > 2.8
+    assert composite_data["width"] > 0.8
+
+    incomplete = {**wire, "name": "缺少终点的共享键合线", "wireEnd": None}
+    rejected = client.post("/api/shared-components", json=incomplete)
+    assert rejected.status_code == 422, rejected.text
+
+
 def test_shared_composites_round_trip_with_dependencies(client: TestClient) -> None:
     payload = {
         "kind": "composite",
@@ -688,6 +753,7 @@ def test_stack_presentation_flags_round_trip(client: TestClient) -> None:
     item["mirrorX"] = True
     item["mirrorY"] = True
     item["showDimensions"] = False
+    item["freePlacement"] = True
 
     response = client.put("/api/project", json=sample)
     assert response.status_code == 200, response.text
@@ -698,14 +764,81 @@ def test_stack_presentation_flags_round_trip(client: TestClient) -> None:
     assert saved["mirrorX"] is True
     assert saved["mirrorY"] is True
     assert saved["showDimensions"] is False
+    assert saved["freePlacement"] is True
 
     loaded = client.get("/api/project").json()["stackScene"]["items"][0]
     assert loaded == saved
 
 
+def test_wirebond_and_free_placement_round_trip(client: TestClient) -> None:
+    sample = load_sample(client)
+    sample["baseStructures"].append(
+        {
+            "id": "wire-1",
+            "name": "键合线 01",
+            "length": 3.2,
+            "width": 0.08,
+            "height": 0.9,
+            "color": "#D8A23B",
+            "shapeType": "wirebond",
+            "wireStart": {"x": -1.25, "y": -0.4, "z": 0.1},
+            "wireEnd": {"x": 1.1, "y": 0.55, "z": 0.35},
+            "notes": "两端坐标 / 线径 / 弧高",
+            "sortOrder": len(sample["baseStructures"]),
+        }
+    )
+    sample["compositeStructures"][0]["instances"].append(
+        {
+            "id": "wire-instance-1",
+            "name": "焊线",
+            "baseStructureId": "wire-1",
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "rotationZ": 0,
+            "sortOrder": 99,
+        }
+    )
+    sample["stackScene"]["items"][0]["freePlacement"] = True
+    sample["stackScene"]["items"][0]["z"] = 4.25
+
+    response = client.put("/api/project", json=sample)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["baseStructures"][-1]["shapeType"] == "wirebond"
+    assert saved["stackScene"]["items"][0]["freePlacement"] is True
+
+    loaded = client.get("/api/project").json()
+    assert loaded["baseStructures"][-1]["shapeType"] == "wirebond"
+    assert loaded["baseStructures"][-1]["length"] == 3.2
+    assert loaded["baseStructures"][-1]["width"] == 0.08
+    assert loaded["baseStructures"][-1]["height"] == 0.9
+    assert loaded["baseStructures"][-1]["wireStart"] == {
+        "x": -1.25,
+        "y": -0.4,
+        "z": 0.1,
+    }
+    assert loaded["baseStructures"][-1]["wireEnd"] == {
+        "x": 1.1,
+        "y": 0.55,
+        "z": 0.35,
+    }
+    assert loaded["stackScene"]["items"][0]["freePlacement"] is True
+    assert loaded["stackScene"]["items"][0]["z"] == 4.25
+
+
 def test_stack_rotation_rejects_arbitrary_angles(client: TestClient) -> None:
     sample = load_sample(client)
     sample["stackScene"]["items"][0]["rotationZ"] = 45
+
+    response = client.put("/api/project", json=sample)
+    assert response.status_code == 422, response.text
+
+
+def test_wirebond_requires_both_endpoints(client: TestClient) -> None:
+    sample = load_sample(client)
+    sample["baseStructures"][0]["shapeType"] = "wirebond"
+    sample["baseStructures"][0]["wireStart"] = {"x": -1, "y": 0, "z": 0}
 
     response = client.put("/api/project", json=sample)
     assert response.status_code == 422, response.text
@@ -806,14 +939,14 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
         }
         row = conn.execute(
             "SELECT name, x, y, z, rotation_z, mirror_x, mirror_y, visible, "
-            "show_dimensions FROM stack_items WHERE id = 'stack-1'"
+            "show_dimensions, free_placement FROM stack_items WHERE id = 'stack-1'"
         ).fetchone()
         base_shape = conn.execute(
             "SELECT shape_type FROM base_structures WHERE id = 'base-1'"
         ).fetchone()
-    assert {"mirror_x", "mirror_y", "visible", "show_dimensions"} <= columns
+    assert {"mirror_x", "mirror_y", "visible", "show_dimensions", "free_placement"} <= columns
     assert "shape_type" in base_columns
-    assert row == ("保留实例", 5, 6, 7, 90, 0, 0, 1, 1)
+    assert row == ("保留实例", 5, 6, 7, 90, 0, 0, 1, 1, 0)
     assert base_shape == ("box",)
 
     snapshot = db.load_snapshot("A00000000")
@@ -823,6 +956,7 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
     assert item.mirrorX is False
     assert item.mirrorY is False
     assert item.showDimensions is True
+    assert item.freePlacement is False
     assert snapshot.baseStructures[0].shapeType == "box"
 
 
@@ -925,6 +1059,73 @@ def test_stack_views_payload_accepts_legacy_capture_formats() -> None:
     assert nested_payload.images[0].width == 1600
     assert nested_payload.images[0].height == 900
     assert nested_payload.images[5].title == "当前视图"
+
+
+def test_rotation_gif_export_is_high_resolution_and_animated(client: TestClient) -> None:
+    frames = []
+    for index in range(12):
+        image = Image.new("RGB", (320, 320), (238, 233, 222))
+        for x in range(40, 280):
+            color = ((x + index * 7) % 255, 80 + index * 5, 210 - index * 8)
+            image.putpixel((x, 160), color)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        frames.append(f"data:image/png;base64,{encoded}")
+
+    response = client.post(
+        "/api/project/export/rotate.gif",
+        json={
+            "projectName": "旋转 GIF 测试",
+            "exportedAt": "2026-11-25 10:00",
+            "frameDelayMs": 60,
+            "frames": frames,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/gif"
+    assert "attachment" in response.headers["content-disposition"]
+    assert response.content.startswith((b"GIF87a", b"GIF89a"))
+
+    with Image.open(io.BytesIO(response.content)) as gif:
+        assert gif.size == (320, 320)
+        assert gif.n_frames == 12
+        assert gif.info.get("loop") == 0
+        assert gif.info.get("duration") == 60
+
+    rejected = client.post(
+        "/api/project/export/rotate.gif",
+        json={"frames": frames[:7]},
+    )
+    assert rejected.status_code == 422, rejected.text
+
+
+def test_rotation_gif_supports_slow_mode_frame_counts(client: TestClient) -> None:
+    frames = []
+    for index in range(216):
+        image = Image.new("RGB", (48, 48), (238, 233, 222))
+        draw = ImageDraw.Draw(image)
+        left = 4 + (index * 3) % 32
+        draw.rectangle((left, 18, left + 8, 30), fill=(225, 86, 50))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        frames.append(f"data:image/png;base64,{encoded}")
+
+    response = client.post(
+        "/api/project/export/rotate.gif",
+        json={
+            "projectName": "慢速 GIF 测试",
+            "exportedAt": "2026-11-25 10:00",
+            "frameDelayMs": 60,
+            "frames": frames,
+        },
+    )
+    assert response.status_code == 200, response.text
+    with Image.open(io.BytesIO(response.content)) as gif:
+        assert gif.n_frames == 216, gif.n_frames
+        assert gif.info.get("duration") == 60, gif.info
+        assert gif.info.get("loop") == 0, gif.info
 
 
 def test_structure_names_pptx_export(client: TestClient) -> None:

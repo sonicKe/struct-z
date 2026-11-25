@@ -47,6 +47,14 @@ class ProjectList(BaseModel):
     projects: list[ProjectSummary] = Field(default_factory=list)
 
 
+class WirePoint(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    x: float = Field(default=0, ge=-1000, le=1000)
+    y: float = Field(default=0, ge=-1000, le=1000)
+    z: float = Field(default=0, ge=0, le=1000)
+
+
 class BaseStructure(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -56,7 +64,9 @@ class BaseStructure(BaseModel):
     width: float = Field(gt=0, le=1000)
     height: float = Field(gt=0, le=1000)
     color: str = Field(max_length=50)
-    shapeType: Literal["box", "sphere", "cylinder"] = "box"
+    shapeType: Literal["box", "sphere", "cylinder", "wirebond"] = "box"
+    wireStart: WirePoint | None = None
+    wireEnd: WirePoint | None = None
     notes: str = Field(default="", max_length=500)
     sortOrder: int = Field(default=0, ge=0)
 
@@ -75,6 +85,12 @@ class BaseStructure(BaseModel):
             return normalize_color_value(value)
         except ValueError as exc:
             raise ValueError(str(exc)) from exc
+
+    @model_validator(mode="after")
+    def validate_wire_endpoints(self) -> "BaseStructure":
+        if (self.wireStart is None) != (self.wireEnd is None):
+            raise ValueError("键合线起点和终点必须同时提供")
+        return self
 
 
 class CompositeInstance(BaseModel):
@@ -123,6 +139,7 @@ class StackItem(BaseModel):
     mirrorY: bool = False
     visible: bool = True
     showDimensions: bool = True
+    freePlacement: bool = False
     stackOrder: int = Field(default=0, ge=0)
 
     @field_validator("rotationZ")
@@ -162,7 +179,9 @@ class SharedComponentInput(BaseModel):
     width: float | None = Field(default=None, gt=0, le=1000)
     height: float | None = Field(default=None, gt=0, le=1000)
     color: str | None = Field(default=None, max_length=50)
-    shapeType: Literal["box", "sphere", "cylinder"] = "box"
+    shapeType: Literal["box", "sphere", "cylinder", "wirebond"] = "box"
+    wireStart: WirePoint | None = None
+    wireEnd: WirePoint | None = None
     notes: str = Field(default="", max_length=500)
     baseStructures: list[BaseStructure] = Field(default_factory=list, max_length=1000)
     compositeStructure: CompositeStructure | None = None
@@ -205,6 +224,8 @@ class SharedComponentInput(BaseModel):
             ]
             if missing:
                 raise ValueError("基础构件共享缺少字段：" + ", ".join(missing))
+            if (self.wireStart is None) != (self.wireEnd is None):
+                raise ValueError("键合线起点和终点必须同时提供")
             self.baseStructures = []
             self.compositeStructure = None
             self.compositeStructures = []
@@ -227,6 +248,8 @@ class SharedComponentInput(BaseModel):
             missing_ids = sorted(referenced_ids - set(base_ids))
             if missing_ids:
                 raise ValueError("共享组合缺少依赖基础构件：" + ", ".join(missing_ids))
+            self.wireStart = None
+            self.wireEnd = None
             self.compositeStructures = []
             self.stackScene = None
             return self
@@ -235,6 +258,8 @@ class SharedComponentInput(BaseModel):
             raise ValueError("堆叠共享缺少 stackScene")
         if not self.stackScene.items:
             raise ValueError("堆叠场至少需要一个实例才能上传共享库")
+        self.wireStart = None
+        self.wireEnd = None
         self.compositeStructure = None
 
         base_ids = [base.id for base in self.baseStructures]

@@ -205,7 +205,7 @@ function wireEndpointFields(layout) {
       </div>
       ${wireEndpointRow('start', '起点', layout.rawStart)}
       ${wireEndpointRow('end', '终点', layout.rawEnd)}
-      <p class="color-hint">弧线由起点平滑抬升至终点，弧高是相对两端连线额外增加的拱高。</p>
+      <p class="color-hint">弧线从起点向上拱起并落向终点；弧高以较高一端为基准额外向上抬升。</p>
     </div>
   `;
 }
@@ -1844,7 +1844,7 @@ function openHelpPage() {
             <h4>01 · 基础构件</h4>
             <ul>
               <li>选择矩形体、圆柱体、球体或键合线，输入尺寸与颜色。</li>
-              <li>键合线可直接输入起点和终点坐标，再设置线径与弧高；X / Y 相对构件中心，Z 从底面起算。</li>
+              <li>键合线可直接输入起点和终点坐标，再设置线径与弧高；X / Y 相对构件中心，Z 从底面起算，弧高从较高一端向上计算。</li>
               <li>“等比缩放”会同时改变尺寸与键合线两端坐标，并同步到所有引用它的组合与堆叠。</li>
               <li>CSV / JSON 可导入，也可导出并下载模板。</li>
               <li>点击本区醒目的“共享”按钮，可选择上传当前构件或使用共享构件；只有上传者可修改。</li>

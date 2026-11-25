@@ -379,6 +379,29 @@ test('wirebond Z bounds include explicit endpoint heights', () => {
 });
 
 
+test('wirebond arches above the higher endpoint when pad heights differ', () => {
+  const base = {
+    id: 'high-low-wire',
+    name: 'high low wire',
+    length: 4,
+    width: 0.08,
+    height: 0.5,
+    color: '#D8A23B',
+    shapeType: 'wirebond',
+    wireStart: { x: 0, y: 2, z: 3 },
+    wireEnd: { x: 0, y: -2, z: 0 },
+  };
+  const layout = getWireBondLayout(base);
+  const highestPoint = Math.max(...layout.points.map((point) => point.z));
+
+  assert.ok(Math.abs(layout.points[0].z - (3 + layout.radius)) < 1e-9);
+  assert.ok(Math.abs(layout.points.at(-1).z - layout.radius) < 1e-9);
+  assert.ok(highestPoint > 3.5, highestPoint);
+  assert.ok(layout.localBounds.maxZ > 3.6, layout.localBounds.maxZ);
+  assert.ok(layout.height > 3.6, layout.height);
+});
+
+
 test('selected stack items become a normalized composite', () => {
   const base = makeBase('unit', 1, 1, 1);
   const items = [

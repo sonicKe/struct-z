@@ -14,7 +14,7 @@ from pathlib import Path
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
-APP_TITLE = "STRUCT.Z V2.1.0"
+APP_TITLE = "STRUCT.Z V2.1.1"
 
 
 def _flag(name: str) -> bool:

@@ -127,18 +127,33 @@ export function getWireBondLayout(base, options = {}) {
     z: point.z,
   });
   const lerp = (a, b, t) => a + (b - a) * t;
-  const centerline = (t, lift = 0) => ({
-    x: lerp(start.x, end.x, t) * mirrorX,
-    y: lerp(start.y, end.y, t) * mirrorY,
-    z: lerp(start.z, end.z, t) + radius + lift,
-  });
-  const points = [
-    centerline(0),
-    centerline(0.25, rise * 0.76),
-    centerline(0.5, rise),
-    centerline(0.75, rise * 0.76),
-    centerline(1),
-  ];
+  const apexBaseZ = Math.max(start.z, end.z) + rise;
+  // Keep the midpoint of the cubic at the requested loop height. This makes
+  // asymmetric bonds arch above the higher pad instead of sagging along the
+  // straight line between two very different heights.
+  const controlBaseZ = rise > 1e-6
+    ? (apexBaseZ - 0.125 * (start.z + end.z)) / 0.75
+    : 0;
+  const wireCurvePoint = (t) => {
+    const x = lerp(start.x, end.x, t) * mirrorX;
+    const y = lerp(start.y, end.y, t) * mirrorY;
+    if (rise <= 1e-6) {
+      return { x, y, z: lerp(start.z, end.z, t) + radius };
+    }
+    const inverse = 1 - t;
+    return {
+      x,
+      y,
+      z: (
+        inverse ** 3 * start.z
+        + 3 * inverse ** 2 * t * controlBaseZ
+        + 3 * inverse * t ** 2 * controlBaseZ
+        + t ** 3 * end.z
+        + radius
+      ),
+    };
+  };
+  const points = Array.from({ length: 17 }, (_, index) => wireCurvePoint(index / 16));
   const controlXs = points.map((point) => point.x);
   const controlYs = points.map((point) => point.y);
   const controlZs = points.map((point) => point.z);

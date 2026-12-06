@@ -211,6 +211,121 @@ def main() -> None:
             ]
             page.screenshot(path=str(ARTIFACTS / "e2e-perspective.png"))
 
+            page.click("#add-force-point-btn")
+            page.wait_for_timeout(700)
+            force_state = page.evaluate(
+                """
+                () => {
+                  const app = window.__STRUCTZ__.app;
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  const point = app.snapshot.stackScene.forcePoints[0];
+                  const meshes = [];
+                  stage.content.traverse((child) => {
+                    if (child.isMesh) meshes.push(child);
+                  });
+                  return {
+                    count: app.snapshot.stackScene.forcePoints.length,
+                    active: stage.forceField?.active === true,
+                    visuals: stage.forceLayer.children.length,
+                    vertexColors: meshes.some(
+                      (mesh) => mesh.material.vertexColors
+                        && Boolean(mesh.geometry.getAttribute('color')),
+                    ),
+                    subdivided: meshes.some(
+                      (mesh) => mesh.geometry.getAttribute('position')?.count > 500,
+                    ),
+                    direction: point?.direction,
+                    x: point?.x,
+                    y: point?.y,
+                  };
+                }
+                """
+            )
+            assert force_state["count"] == 1, force_state
+            assert force_state["active"] is True, force_state
+            assert force_state["visuals"] >= 3, force_state
+            assert force_state["vertexColors"] is True, force_state
+            assert force_state["subdivided"] is True, force_state
+            assert force_state["direction"] == "up", force_state
+            assert page.locator("#force-point-count").inner_text() == "1"
+
+            page.check('[data-force-style="grayscale"]')
+            page.locator('[data-force-style="opacity"]').fill("55")
+            page.locator('[data-force-field="strength"]').fill("0")
+            page.wait_for_timeout(700)
+            force_style = page.evaluate(
+                """
+                () => {
+                  const scene = window.__STRUCTZ__.app.snapshot.stackScene;
+                  const meshes = [];
+                  window.__STRUCTZ__.stages.stack.content.traverse((child) => {
+                    if (child.isMesh && child.material.vertexColors) meshes.push(child);
+                  });
+                  const grayscaleVertex = meshes.some((mesh) => {
+                    const colors = mesh.geometry.getAttribute('color');
+                    if (!colors) return false;
+                    for (let index = 0; index < colors.count; index += 1) {
+                      const r = colors.getX(index);
+                      const g = colors.getY(index);
+                      const b = colors.getZ(index);
+                      if (Math.abs(r - g) < 0.008 && Math.abs(g - b) < 0.008) return true;
+                    }
+                    return false;
+                  });
+                  return {
+                    forceGrayscale: scene.forceGrayscale,
+                    forceOpacity: scene.forceOpacity,
+                    transparent: meshes.some((mesh) => mesh.material.transparent),
+                    opacity: meshes[0]?.material.opacity,
+                    grayscaleVertex,
+                  };
+                }
+                """
+            )
+            assert force_style["forceGrayscale"] is True, force_style
+            assert force_style["forceOpacity"] == 0.55, force_style
+            assert force_style["transparent"] is True, force_style
+            assert abs(force_style["opacity"] - 0.55) < 1e-6, force_style
+            assert force_style["grayscaleVertex"] is True, force_style
+
+            page.click('[data-force-direction="down"]')
+            page.locator('[data-force-field="x"]').fill("1.5")
+            page.locator('[data-force-field="strength"]').fill("150")
+            page.wait_for_timeout(700)
+            force_edited = page.evaluate(
+                """
+                () => {
+                  const point = window.__STRUCTZ__.app.snapshot.stackScene.forcePoints[0];
+                  return {
+                    direction: point.direction,
+                    x: point.x,
+                    strength: point.strength,
+                    active: window.__STRUCTZ__.stages.stack.forceField.active,
+                  };
+                }
+                """
+            )
+            assert force_edited == {
+                "direction": "down",
+                "x": 1.5,
+                "strength": 1.5,
+                "active": True,
+            }, force_edited
+            page.screenshot(path=str(ARTIFACTS / "e2e-force-field.png"))
+
+            page.click("[data-delete-force]")
+            page.wait_for_timeout(500)
+            force_removed = page.evaluate(
+                """
+                () => ({
+                  count: window.__STRUCTZ__.app.snapshot.stackScene.forcePoints.length,
+                  visuals: window.__STRUCTZ__.stages.stack.forceLayer.children.length,
+                  active: window.__STRUCTZ__.stages.stack.forceField.active,
+                })
+                """
+            )
+            assert force_removed == {"count": 0, "visuals": 0, "active": False}, force_removed
+
             page.locator("label.auto-toggle:has(#stack-dimensions-toggle)").click()
             page.wait_for_timeout(450)
             dimension_state = page.evaluate(
@@ -1008,6 +1123,35 @@ def main() -> None:
                 """
             )
             assert restored_floor == {"grid": True, "shadowPlane": True}, restored_floor
+            under_view = page.evaluate(
+                """
+                () => {
+                  const stage = window.__STRUCTZ__.stages.stack;
+                  const target = stage.controls.target.clone();
+                  stage.perspectiveCamera.position.set(
+                    target.x + 7,
+                    target.y - 8,
+                    target.z - 10,
+                  );
+                  stage.perspectiveCamera.lookAt(target);
+                  stage.controls.update();
+                  stage.renderFrame();
+                  return {
+                    maxPolarAngle: stage.controls.maxPolarAngle,
+                    grid: stage.grid.visible,
+                    shadowPlane: stage.shadowPlane.visible,
+                    cameraBelowTarget: stage.perspectiveCamera.position.z < target.z,
+                  };
+                }
+                """
+            )
+            assert under_view["maxPolarAngle"] > 3.141592653589793 / 2, under_view
+            assert under_view["cameraBelowTarget"] is True, under_view
+            assert under_view["grid"] is False, under_view
+            assert under_view["shadowPlane"] is False, under_view
+            page.screenshot(path=str(ARTIFACTS / "e2e-under-view.png"))
+            page.click('[data-view="perspective"]')
+            page.wait_for_timeout(500)
             capture_probe = page.evaluate(
                 """
                 () => {

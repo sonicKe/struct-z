@@ -4,7 +4,7 @@
 
 当前发布版本：`2.0.2`（与 FP-3D / Silicon Desk 联合发布）
 
-当前需求基线：[`docs/REQUIREMENTS-v1.3.md`](docs/REQUIREMENTS-v1.3.md)
+当前需求基线：[`docs/REQUIREMENTS-FP-POWER-2D.md`](docs/REQUIREMENTS-FP-POWER-2D.md)（2026-12-06 汇总版；实现版本仍为 `2.0.2`）
 
 ## 快速启动
 

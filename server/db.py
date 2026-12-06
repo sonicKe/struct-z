@@ -14,6 +14,7 @@ from .models import (
     BaseStructure,
     CompositeInstance,
     CompositeStructure,
+    ForcePoint,
     ProjectList,
     ProjectMeta,
     ProjectSnapshot,
@@ -55,6 +56,34 @@ def _write_wire_point(point: object | None) -> str:
     else:
         return ""
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _read_force_points(raw: str | None) -> list[ForcePoint]:
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(value, list):
+        return []
+    points: list[ForcePoint] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        try:
+            points.append(ForcePoint.model_validate(item))
+        except ValueError:
+            continue
+    return points
+
+
+def _write_force_points(points: list[ForcePoint]) -> str:
+    return json.dumps(
+        [point.model_dump(mode="json") for point in points],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
 
 def scene_id_for_project(project_id: str) -> str:
@@ -109,7 +138,10 @@ CREATE TABLE IF NOT EXISTS stack_scenes (
     name TEXT NOT NULL,
     auto_stack_z INTEGER NOT NULL DEFAULT 1,
     base_z REAL NOT NULL DEFAULT 0,
-    stack_gap REAL NOT NULL DEFAULT 0
+    stack_gap REAL NOT NULL DEFAULT 0,
+    force_points_json TEXT NOT NULL DEFAULT '[]',
+    force_grayscale INTEGER NOT NULL DEFAULT 0,
+    force_opacity REAL NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS stack_items (
@@ -233,6 +265,21 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
 
 
 def _apply_user_schema_migrations(conn: sqlite3.Connection) -> None:
+    if _table_exists(conn, "stack_scenes"):
+        scene_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(stack_scenes)").fetchall()
+        }
+        if "force_points_json" not in scene_columns:
+            conn.execute(
+                "ALTER TABLE stack_scenes ADD COLUMN force_points_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        scene_migrations = {
+            "force_grayscale": "ALTER TABLE stack_scenes ADD COLUMN force_grayscale INTEGER NOT NULL DEFAULT 0",
+            "force_opacity": "ALTER TABLE stack_scenes ADD COLUMN force_opacity REAL NOT NULL DEFAULT 1",
+        }
+        for column, statement in scene_migrations.items():
+            if column not in scene_columns:
+                conn.execute(statement)
     if _table_exists(conn, "stack_items"):
         stack_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(stack_items)").fetchall()
@@ -384,6 +431,9 @@ def _load_snapshot_from_conn(
             "auto_stack_z": 1,
             "base_z": 0,
             "stack_gap": 0,
+            "force_points_json": "[]",
+            "force_grayscale": 0,
+            "force_opacity": 1,
         }
     item_rows = conn.execute(
         "SELECT * FROM stack_items WHERE scene_id = ? ORDER BY stack_order, rowid",
@@ -444,6 +494,9 @@ def _load_snapshot_from_conn(
             autoStackZ=bool(scene_row["auto_stack_z"]),
             baseZ=scene_row["base_z"],
             stackGap=scene_row["stack_gap"],
+            forcePoints=_read_force_points(scene_row["force_points_json"]),
+            forceGrayscale=bool(scene_row["force_grayscale"]),
+            forceOpacity=scene_row["force_opacity"],
             items=[
                 StackItem(
                     id=row["id"],
@@ -567,8 +620,10 @@ def save_snapshot(
 
         conn.execute(
             """
-            INSERT INTO stack_scenes(id, project_id, name, auto_stack_z, base_z, stack_gap)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO stack_scenes
+                (id, project_id, name, auto_stack_z, base_z, stack_gap,
+                 force_points_json, force_grayscale, force_opacity)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 target_scene_id,
@@ -577,6 +632,9 @@ def save_snapshot(
                 int(snapshot.stackScene.autoStackZ),
                 snapshot.stackScene.baseZ,
                 snapshot.stackScene.stackGap,
+                _write_force_points(snapshot.stackScene.forcePoints),
+                int(snapshot.stackScene.forceGrayscale),
+                snapshot.stackScene.forceOpacity,
             ),
         )
         for item in sorted(snapshot.stackScene.items, key=lambda item: item.stackOrder):
@@ -621,6 +679,9 @@ def remap_snapshot_ids(snapshot: ProjectSnapshot) -> ProjectSnapshot:
         for instance in composite.instances
     }
     stack_ids = {item.id: new_record_id("stack") for item in clone.stackScene.items}
+    force_ids = {
+        point.id: new_record_id("force") for point in clone.stackScene.forcePoints
+    }
 
     for base in clone.baseStructures:
         base.id = base_ids[base.id]
@@ -633,6 +694,8 @@ def remap_snapshot_ids(snapshot: ProjectSnapshot) -> ProjectSnapshot:
         item.id = stack_ids[item.id]
         source_ids = composite_ids if item.sourceType == "composite" else base_ids
         item.sourceId = source_ids[item.sourceId]
+    for point in clone.stackScene.forcePoints:
+        point.id = force_ids[point.id]
     return clone
 
 

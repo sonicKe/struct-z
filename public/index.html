@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#ece8de" />
-    <title>3D堆叠 / STRUCT.Z V2.1.1</title>
+    <title>3D堆叠 / STRUCT.Z V2.2.0</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
     <script type="importmap">
@@ -25,7 +25,7 @@
           </div>
           <div class="brand-copy">
             <strong>3D堆叠</strong>
-            <span>STRUCT.Z · V2.1.1</span>
+            <span>STRUCT.Z · V2.2.0</span>
           </div>
         </div>
 
@@ -326,6 +326,7 @@
               <span><b>拖动</b> 移动实例；拖动视图下沿可调整高度</span>
               <span><b>多选</b> Shift 点击多个实例，可反向保存为组合</span>
               <span><b>键合线</b> 可在详情中开启“自由摆放”</span>
+              <span><b>力场</b> 在 X/Y 落点施加向上或向下微弯曲</span>
               <button class="text-action" type="button" data-open-help>查看帮助</button>
             </div>
             <div id="stack-stage-wrap" class="stack-stage-wrap">
@@ -358,6 +359,18 @@
                 <button id="select-all-stack-btn" class="btn btn-ghost stack-bulk-select" type="button">全选</button>
                 <span id="stack-selection-count" class="stack-selection-count">已选 0</span>
                 <button id="make-composite-btn" class="btn btn-soft stack-bulk-save" type="button" disabled title="勾选至少两个堆叠实例后保存为组合结构">存为组合</button>
+              </div>
+              <div class="force-panel">
+                <div class="force-panel-heading">
+                  <span class="force-panel-title">
+                    <span class="force-panel-icon" aria-hidden="true">↕</span>
+                    力场点
+                    <span class="count-badge" id="force-point-count">0</span>
+                  </span>
+                  <button id="add-force-point-btn" class="btn btn-soft force-add-btn" type="button">＋ 添加力场点</button>
+                </div>
+                <div id="force-point-list" class="force-point-list"></div>
+                <div id="force-point-detail" class="force-point-detail"></div>
               </div>
               <div id="stack-list" class="stack-list"></div>
               <div id="stack-detail" class="stack-detail"></div>

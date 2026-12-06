@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { clamp, getWireBondLayout, snapValue } from './geometry.js';
+import { clamp, createForceField, getWireBondLayout, snapValue } from './geometry.js';
 
 
 const ACCENT = 0xe15632;
@@ -12,6 +12,8 @@ const AXIS_COLORS = {
 };
 const DIMENSION_COLOR = 0x2b2c26;
 const DIMENSION_SELECTED_COLOR = 0xe15632;
+const FORCE_UP_COLOR = 0xff4f1f;
+const FORCE_DOWN_COLOR = 0x0875e1;
 const DRAG_START_DISTANCE = 4;
 const SHAPE_TYPES = new Set(['box', 'sphere', 'cylinder', 'wirebond']);
 const ORTHOGRAPHIC_VIEWS = new Set(['top', 'bottom', 'front', 'back', 'left', 'right']);
@@ -48,11 +50,12 @@ function normalizedShapeType(value) {
 }
 
 
-function createBaseGeometry(box) {
+function createBaseGeometry(box, options = {}) {
   const shapeType = normalizedShapeType(box.shapeType);
   const length = Math.max(0.001, Number(box.length) || 0.001);
   const width = Math.max(0.001, Number(box.width) || 0.001);
   const height = Math.max(0.001, Number(box.height) || 0.001);
+  const deform = Boolean(options.deform);
 
   if (shapeType === 'sphere') {
     const geometry = new THREE.SphereGeometry(1, 48, 32);
@@ -61,7 +64,7 @@ function createBaseGeometry(box) {
   }
 
   if (shapeType === 'cylinder') {
-    const geometry = new THREE.CylinderGeometry(1, 1, 1, 48, 1, false);
+    const geometry = new THREE.CylinderGeometry(1, 1, 1, 48, deform ? 16 : 1, false);
     geometry.rotateX(Math.PI / 2);
     geometry.scale(length / 2, width / 2, height);
     return { geometry, shapeType };
@@ -84,9 +87,14 @@ function createBaseGeometry(box) {
   }
 
   const radius = Math.min(0.045, length * 0.07, width * 0.07, height * 0.08);
-  const geometry = radius > 0.006
-    ? new RoundedBoxGeometry(length, width, height, 2, radius)
-    : new THREE.BoxGeometry(length, width, height);
+  let geometry;
+  if (deform) {
+    geometry = new THREE.BoxGeometry(length, width, height, 20, 20, 12);
+  } else if (radius > 0.006) {
+    geometry = new RoundedBoxGeometry(length, width, height, 2, radius);
+  } else {
+    geometry = new THREE.BoxGeometry(length, width, height);
+  }
   return { geometry, shapeType };
 }
 
@@ -239,6 +247,184 @@ function createDimensionAnnotation({ start, end, label, color, labelOffset = 0, 
 }
 
 
+function applyForceDeformation(
+  geometry,
+  position,
+  rotationZ,
+  forceField,
+  baseColor,
+  grayscale = false,
+) {
+  const positions = geometry.getAttribute('position');
+  if (!positions) return false;
+  const colors = new Float32Array(positions.count * 3);
+  const base = new THREE.Color(baseColor || '#B9B3A5');
+  if (grayscale) {
+    const luminance = clamp(
+      base.r * 0.2126 + base.g * 0.7152 + base.b * 0.0722,
+      0.16,
+      0.82,
+    );
+    base.setRGB(luminance, luminance, luminance);
+  }
+  const upColor = new THREE.Color(FORCE_UP_COLOR);
+  const downColor = new THREE.Color(FORCE_DOWN_COLOR);
+  const mixed = new THREE.Color();
+  const angle = Number(rotationZ) || 0;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  let deformed = false;
+
+  for (let index = 0; index < positions.count; index += 1) {
+    const localX = positions.getX(index);
+    const localY = positions.getY(index);
+    const localZ = positions.getZ(index);
+    const worldX = position.x + localX * cos - localY * sin;
+    const worldY = position.y + localX * sin + localY * cos;
+    const worldZ = position.z + localZ;
+    const force = forceField.sample(worldX, worldY, worldZ);
+    if (Math.abs(force.displacement) > 1e-7) {
+      positions.setZ(index, localZ + force.displacement);
+      deformed = true;
+    }
+    const gradient = clamp((force.intensity - 0.1) / 0.9, 0, 1);
+    const mix = Math.pow(gradient, 0.62) * 0.98;
+    mixed.copy(base).lerp(force.weight < 0 ? downColor : upColor, mix);
+    colors[index * 3] = mixed.r;
+    colors[index * 3 + 1] = mixed.g;
+    colors[index * 3 + 2] = mixed.b;
+  }
+
+  positions.needsUpdate = true;
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (deformed) geometry.computeVertexNormals();
+  return deformed;
+}
+
+
+function forceColorStyle(color) {
+  const value = new THREE.Color(color);
+  return {
+    fill: `rgba(${Math.round(value.r * 255)}, ${Math.round(value.g * 255)}, ${Math.round(value.b * 255)}, `,
+    hex: `#${value.getHexString()}`,
+  };
+}
+
+
+function createForceAura(radius, color) {
+  const group = new THREE.Group();
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const context = canvas.getContext('2d');
+  const style = forceColorStyle(color);
+  const gradient = context.createRadialGradient(128, 128, 0, 128, 128, 128);
+  gradient.addColorStop(0, `${style.fill}0.34)`);
+  gradient.addColorStop(0.48, `${style.fill}0.15)`);
+  gradient.addColorStop(0.82, `${style.fill}0.045)`);
+  gradient.addColorStop(1, `${style.fill}0)`);
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 256, 256);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(radius * 2, radius * 2),
+    new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  plane.renderOrder = 7;
+  group.add(plane);
+
+  const ringPoints = [];
+  for (let index = 0; index <= 96; index += 1) {
+    const angle = (index / 96) * Math.PI * 2;
+    ringPoints.push(new THREE.Vector3(
+      Math.cos(angle) * radius,
+      Math.sin(angle) * radius,
+      0.002,
+    ));
+  }
+  const ring = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(ringPoints),
+    new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    }),
+  );
+  ring.renderOrder = 8;
+  group.add(ring);
+  return group;
+}
+
+
+function makeForceLabel(point, direction, color, scale = 1) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 144;
+  const context = canvas.getContext('2d');
+  const style = forceColorStyle(color);
+  const arrow = direction === 'down' ? '↓' : '↑';
+  const text = `${arrow}  ${point.name}`;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = 'rgba(255, 252, 246, 0.92)';
+  context.strokeStyle = `${style.fill}0.56)`;
+  context.lineWidth = 5;
+  context.beginPath();
+  context.roundRect(8, 8, 496, 128, 30);
+  context.fill();
+  context.stroke();
+  context.font = '700 48px "Microsoft YaHei", "Segoe UI", Arial, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = style.hex;
+  context.fillText(text, 256, 75, 448);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(2.45 * scale, 0.69 * scale, 1);
+  sprite.renderOrder = 32;
+  return sprite;
+}
+
+
+function expandBoundsForForce(bounds, forceField) {
+  if (!forceField?.active) return bounds;
+  const sidePad = clamp(forceField.arrowLength * 0.28, 0.1, 1.2);
+  const topPad = forceField.arrowLength * 1.72 + 0.22;
+  const minZ = bounds.minZ;
+  const maxZ = bounds.maxZ + topPad;
+  return {
+    ...bounds,
+    minX: bounds.minX - sidePad,
+    maxX: bounds.maxX + sidePad,
+    minY: bounds.minY - sidePad,
+    maxY: bounds.maxY + sidePad,
+    minZ,
+    maxZ,
+    width: bounds.width + sidePad * 2,
+    depth: bounds.depth + sidePad * 2,
+    height: maxZ - minZ,
+    centerX: (bounds.minX + bounds.maxX) / 2,
+    centerY: (bounds.minY + bounds.maxY) / 2,
+    centerZ: (minZ + maxZ) / 2,
+  };
+}
+
+
 function disposeObject(object) {
   object.traverse((child) => {
     if (child.geometry) child.geometry.dispose();
@@ -318,6 +504,8 @@ export class ThreeStage {
     this.onDragEnd = options.onDragEnd || (() => {});
     this.view = 'perspective';
     this.bounds = defaultBounds();
+    this.baseBounds = this.bounds;
+    this.forceField = null;
     this.itemAnchors = new Map();
     this.drag = null;
     this.pointerDown = null;
@@ -355,7 +543,7 @@ export class ThreeStage {
     this.controls.screenSpacePanning = true;
     this.controls.minDistance = 2;
     this.controls.maxDistance = 100;
-    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.maxPolarAngle = Math.PI * 0.98;
     this.controls.target.set(0, 0, 1.4);
     this.controls.enabled = this.orbitEnabled;
 
@@ -404,6 +592,11 @@ export class ThreeStage {
     this.content = new THREE.Group();
     this.scene.add(this.content);
 
+    this.forceLayer = new THREE.Group();
+    this.forceLayer.name = 'force-field-visuals';
+    this.forceLayer.renderOrder = 20;
+    this.scene.add(this.forceLayer);
+
     this.dimensionLayer = new THREE.Group();
     this.dimensionLayer.name = 'dimension-annotations';
     this.scene.add(this.dimensionLayer);
@@ -449,6 +642,7 @@ export class ThreeStage {
     const loop = () => {
       this.animationFrame = requestAnimationFrame(loop);
       if (this.controls.enabled) this.controls.update();
+      this.updateGroundVisibility();
       this.renderer.render(this.scene, this.activeCamera);
     };
     loop();
@@ -456,6 +650,7 @@ export class ThreeStage {
 
 
   clearContent() {
+    this.clearForceVisuals();
     for (const child of [...this.content.children]) {
       this.content.remove(child);
       disposeObject(child);
@@ -471,6 +666,65 @@ export class ThreeStage {
     for (const child of [...this.dimensionLayer.children]) {
       this.dimensionLayer.remove(child);
       disposeObject(child);
+    }
+  }
+
+
+  clearForceVisuals() {
+    for (const child of [...this.forceLayer.children]) {
+      this.forceLayer.remove(child);
+      disposeObject(child);
+    }
+  }
+
+
+  buildForceVisuals() {
+    this.clearForceVisuals();
+    const field = this.forceField;
+    if (!field?.active) return;
+
+    for (const point of field.points) {
+      if (point.visible === false) continue;
+      const direction = point.direction === 'down' ? 'down' : 'up';
+      const color = direction === 'down' ? FORCE_DOWN_COLOR : FORCE_UP_COLOR;
+
+      const aura = createForceAura(point.radius, color);
+      aura.position.set(point.x, point.y, field.minZ + 0.012);
+      aura.userData.forcePointId = point.id;
+      this.forceLayer.add(aura);
+
+      const arrowLength = field.arrowLength;
+      const arrowBaseZ = field.maxZ + 0.1;
+      const originZ = direction === 'up' ? arrowBaseZ : arrowBaseZ + arrowLength;
+      const arrow = new THREE.ArrowHelper(
+        new THREE.Vector3(0, 0, direction === 'down' ? -1 : 1),
+        new THREE.Vector3(point.x, point.y, originZ),
+        arrowLength,
+        color,
+        clamp(arrowLength * 0.24, 0.1, 0.52),
+        clamp(arrowLength * 0.12, 0.06, 0.28),
+      );
+      for (const material of [arrow.line?.material, arrow.cone?.material]) {
+        if (!material) continue;
+        material.depthTest = false;
+        material.depthWrite = false;
+        material.transparent = true;
+        material.opacity = 0.95;
+      }
+      arrow.line.renderOrder = 29;
+      arrow.cone.renderOrder = 30;
+      arrow.userData.forcePointId = point.id;
+      this.forceLayer.add(arrow);
+
+      const labelScale = clamp(arrowLength * 0.72, 0.52, 1.25);
+      const label = makeForceLabel(point, direction, color, labelScale);
+      label.position.set(
+        point.x,
+        point.y,
+        arrowBaseZ + arrowLength + 0.24 * labelScale,
+      );
+      label.userData.forcePointId = point.id;
+      this.forceLayer.add(label);
     }
   }
 
@@ -581,7 +835,13 @@ export class ThreeStage {
   setData(boxes = [], options = {}) {
     this.clearContent();
     this.itemAnchors = options.itemAnchors || new Map();
-    this.bounds = options.bounds || this.boundsFromBoxes(boxes);
+    this.baseBounds = options.bounds || this.boundsFromBoxes(boxes);
+    this.forceField = createForceField(
+      options.forcePoints || [],
+      this.baseBounds,
+      { zScale: this.zDisplayScale },
+    );
+    this.bounds = expandBoundsForForce(this.baseBounds, this.forceField);
     this.showDimensions = options.showDimensions ?? this.showDimensions;
     this.dimensionFontScale = normalizeDimensionFontScale(
       options.dimensionFontScale ?? this.dimensionFontScale,
@@ -592,6 +852,12 @@ export class ThreeStage {
 
     const groups = new Map();
     const dimensionGroups = new Map();
+    const forceActive = Boolean(this.forceField?.active);
+    const forceOpacity = forceActive
+      ? clamp(Number(options.forceOpacity ?? 1), 0.1, 1)
+      : 1;
+    const forceGrayscale = forceActive && Boolean(options.forceGrayscale);
+    const translucent = forceActive && forceOpacity < 0.999;
     for (const box of boxes) {
       const itemId = box.itemId || box.id;
       let group = groups.get(itemId);
@@ -602,9 +868,13 @@ export class ThreeStage {
         this.content.add(group);
       }
 
-      const { geometry, shapeType } = createBaseGeometry(box);
+      const { geometry, shapeType } = createBaseGeometry(box, { deform: forceActive });
       const material = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(box.color || '#B9B3A5'),
+        color: forceActive ? 0xffffff : new THREE.Color(box.color || '#B9B3A5'),
+        vertexColors: forceActive,
+        transparent: translucent,
+        opacity: forceOpacity,
+        depthWrite: !translucent,
         roughness: shapeType === 'wirebond' ? 0.34 : 0.63,
         metalness: shapeType === 'wirebond' ? 0.42 : 0.015,
       });
@@ -615,11 +885,21 @@ export class ThreeStage {
         shapeType === 'wirebond' ? box.z : box.z + box.height / 2,
       );
       mesh.rotation.z = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
-      mesh.castShadow = true;
+      mesh.castShadow = !translucent;
       mesh.receiveShadow = true;
       mesh.userData.itemId = itemId;
       mesh.userData.baseId = box.id;
       mesh.userData.shapeType = shapeType;
+      if (forceActive) {
+        applyForceDeformation(
+          geometry,
+          mesh.position,
+          mesh.rotation.z,
+          this.forceField,
+          box.color || '#B9B3A5',
+          forceGrayscale,
+        );
+      }
       group.add(mesh);
 
       const dimensionId = box.dimensionId || itemId;
@@ -630,6 +910,8 @@ export class ThreeStage {
       }
       mesh.updateMatrixWorld(true);
       dimensionEntry.box.expandByObject(mesh);
+
+      if (forceActive) continue;
 
       const edgeGeometry = createBaseEdgeGeometry(shapeType, geometry, box);
       if (!edgeGeometry) continue;
@@ -647,6 +929,7 @@ export class ThreeStage {
 
     this.groups = groups;
     this.dimensionGroups = dimensionGroups;
+    this.buildForceVisuals();
     this.setSelection(options.selectedId || null);
     this.buildDimensions(dimensionGroups, this.selectedId);
     if (options.fit) this.fit();
@@ -780,10 +1063,18 @@ export class ThreeStage {
       this.activeCamera = this.orthoCamera;
       this.controls.enabled = false;
     }
-    if (this.grid) this.grid.visible = next !== 'bottom';
-    if (this.shadowPlane) this.shadowPlane.visible = next !== 'bottom';
+    this.updateGroundVisibility();
     if (options.fit !== false) this.fit();
     this.buildDimensions(this.dimensionGroups, this.selectedId);
+  }
+
+
+  updateGroundVisibility() {
+    const visible = this.view === 'perspective'
+      ? this.perspectiveCamera.position.z > 0.02
+      : this.view !== 'bottom';
+    if (this.grid) this.grid.visible = visible;
+    if (this.shadowPlane) this.shadowPlane.visible = visible;
   }
 
 
@@ -823,6 +1114,7 @@ export class ThreeStage {
 
   renderFrame() {
     if (this.controls.enabled) this.controls.update();
+    this.updateGroundVisibility();
     this.renderer.render(this.scene, this.activeCamera);
   }
 

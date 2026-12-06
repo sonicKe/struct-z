@@ -33,6 +33,7 @@ import {
   getStackDisplay,
   getWireBondLayout,
   newId,
+  normalizeForcePoints,
   normalizeSortOrders,
 } from './geometry.js';
 import {
@@ -74,6 +75,10 @@ const dom = {
   stackSourceSelect: $('stack-source-select'),
   stackList: $('stack-list'),
   stackDetail: $('stack-detail'),
+  forcePointCount: $('force-point-count'),
+  forcePointList: $('force-point-list'),
+  forcePointDetail: $('force-point-detail'),
+  addForcePointBtn: $('add-force-point-btn'),
   stackStats: $('stack-stats'),
   stackStage: $('stack-stage'),
   stackStageWrap: $('stack-stage-wrap'),
@@ -123,6 +128,7 @@ const app = {
     instanceId: null,
     stackId: null,
     stackSelection: new Set(),
+    forcePointId: null,
     view: 'perspective',
     snap: 0.25,
     coordOrigin: 'center',
@@ -621,6 +627,13 @@ function selectedStackItem() {
 }
 
 
+function selectedForcePoint() {
+  return app.snapshot?.stackScene.forcePoints.find(
+    (point) => point.id === app.ui.forcePointId,
+  ) || null;
+}
+
+
 function selectedStackItems() {
   if (!app.snapshot) return [];
   const selected = app.ui.stackSelection;
@@ -645,6 +658,22 @@ function stackItemContainsWirebond(item) {
 
 function stackCoordModeLabel() {
   return app.ui.coordOrigin === 'zero' ? '投影左下角 0 点' : '结构中心点';
+}
+
+
+function displayForceCoord(point, axis) {
+  const value = Number(point?.[axis]) || 0;
+  const bounds = getStackDisplay(app.snapshot).bounds;
+  if (app.ui.coordOrigin !== 'zero' || !bounds) return value;
+  return value - (axis === 'x' ? bounds.minX : bounds.minY);
+}
+
+
+function storedForceCoord(axis, displayedValue) {
+  const value = Number(displayedValue) || 0;
+  const bounds = getStackDisplay(app.snapshot).bounds;
+  if (app.ui.coordOrigin !== 'zero' || !bounds) return value;
+  return value + (axis === 'x' ? bounds.minX : bounds.minY);
 }
 
 
@@ -677,6 +706,9 @@ function ensureSelections() {
   if (!snapshot.stackScene.items.some((item) => item.id === ui.stackId)) {
     ui.stackId = snapshot.stackScene.items[0]?.id || null;
   }
+  if (!snapshot.stackScene.forcePoints.some((point) => point.id === ui.forcePointId)) {
+    ui.forcePointId = snapshot.stackScene.forcePoints[0]?.id || null;
+  }
   const stackIds = new Set(snapshot.stackScene.items.map((item) => item.id));
   for (const id of [...ui.stackSelection]) {
     if (!stackIds.has(id)) ui.stackSelection.delete(id);
@@ -696,6 +728,13 @@ function hydrate(snapshot, { save = true } = {}) {
     items: [],
   };
   snapshot.stackScene.items = snapshot.stackScene.items || [];
+  snapshot.stackScene.forcePoints = normalizeForcePoints(snapshot.stackScene.forcePoints || []);
+  snapshot.stackScene.forceGrayscale = Boolean(snapshot.stackScene.forceGrayscale);
+  snapshot.stackScene.forceOpacity = clamp(
+    Number(snapshot.stackScene.forceOpacity) || 1,
+    0.1,
+    1,
+  );
   snapshot.project = snapshot.project || { id: 'main', name: '未命名结构研究' };
 
   for (const item of snapshot.stackScene.items) {
@@ -741,6 +780,7 @@ function renderAll() {
   renderCompositePreview(true);
   renderStackControls();
   renderStackSourceSelect();
+  renderForcePoints();
   renderStackList();
   renderStackDetail();
   renderStackStage(true);
@@ -1281,16 +1321,30 @@ function materializeSharedStack(component) {
       stackOrder: startOrder + index,
     };
   });
+  const existingForceNames = new Set(
+    app.snapshot.stackScene.forcePoints.map((point) => point.name),
+  );
+  const forcePoints = normalizeForcePoints(scene.forcePoints || []).map((source) => {
+    const name = nextUniqueName(source.name, existingForceNames);
+    existingForceNames.add(name);
+    return {
+      ...source,
+      id: newId('force'),
+      name,
+    };
+  });
 
   app.snapshot.baseStructures.push(...addedBases);
   app.snapshot.compositeStructures.push(...composites);
   app.snapshot.stackScene.items.push(...items);
+  app.snapshot.stackScene.forcePoints.push(...forcePoints);
   computeStack(app.snapshot);
   app.ui.stackId = items[0]?.id || app.ui.stackId;
+  app.ui.forcePointId = forcePoints[0]?.id || app.ui.forcePointId;
   app.ui.stackSelection.clear();
   renderAll();
   queueSnapshotSave();
-  return { items, addedBases, addedComposites: composites };
+  return { items, forcePoints, addedBases, addedComposites: composites };
 }
 
 
@@ -1865,11 +1919,14 @@ function openHelpPage() {
             <ul>
               <li>Z 自动堆叠会按 X / Y 投影找到支撑面。</li>
               <li>使用上方视图切换：俯视移动 X / Y，前后左右视图还可移动 Z；八个方向支持拖动。</li>
+              <li>透视视图可继续向下旋转到结构底部观察；相机低于 Z=0 时，地面网格和阴影平面会自动隐藏，不再遮挡仰视。</li>
               <li>三维视图与下方列表之间的分隔条可上下拖动，自由调整视图高度。</li>
               <li>含键合线的实例可在详情中开启“自由摆放”：不参与自动 Z、不支撑其它结构，允许重叠，并可拖动或输入 X / Y / Z。</li>
               <li>拖动时按 Shift 可临时关闭吸附。</li>
               <li>Z 比例只改变显示高度，不改变真实坐标。</li>
               <li>XY 尺寸可按实例分别开关，字号可调。</li>
+              <li>“添加力场点”会在当前 X / Y 位置加入一个可编辑力场；可选择向上或向下、调整强度与作用半径。受力结构会细分并真正弯成弧面，橙色表示向上、蓝色表示向下，渐变越明显表示受力越强。</li>
+              <li>力场详情可勾选“灰度显示”移除结构原色，并用“不透明度”滑块在 10%–100% 之间调整结构透明度。这些样式只影响三维显示，不改变真实坐标或自动 Z。</li>
               <li>“共享堆叠”可保存整个场景及依赖结构；使用共享堆叠时会追加到当前场景。</li>
             </ul>
           </section>
@@ -2222,6 +2279,159 @@ function renderStackSourceSelect() {
 }
 
 
+function renderForcePoints() {
+  const points = app.snapshot.stackScene.forcePoints || [];
+  ensureSelections();
+  dom.forcePointCount.textContent = String(points.length);
+  dom.addForcePointBtn.disabled = app.snapshot.stackScene.items.length === 0;
+  dom.addForcePointBtn.title = app.snapshot.stackScene.items.length
+    ? '在当前堆叠场的中心 X / Y 位置添加一个力场点'
+    : '请先向堆叠场加入结构';
+
+  if (!points.length) {
+    dom.forcePointList.innerHTML = `
+      <div class="force-empty">尚未添加力场点。添加后可在 X / Y 落点施加向上或向下的微弯曲力场。</div>
+    `;
+    dom.forcePointDetail.innerHTML = '';
+    return;
+  }
+
+  dom.forcePointList.innerHTML = points.map((point) => {
+    const direction = point.direction === 'down' ? 'down' : 'up';
+    const selected = point.id === app.ui.forcePointId;
+    return `
+      <button class="force-point-row ${selected ? 'is-selected' : ''} ${point.visible === false ? 'is-hidden' : ''}" type="button" data-select-force="${escapeHtml(point.id)}" aria-pressed="${selected}">
+        <span class="force-vector is-${direction}">${direction === 'down' ? '↓' : '↑'}</span>
+        <span class="force-point-copy">
+          <strong>${escapeHtml(point.name)}</strong>
+          <small class="js-force-pos">X ${formatNumber(displayForceCoord(point, 'x'))} · Y ${formatNumber(displayForceCoord(point, 'y'))}</small>
+        </span>
+        <span class="js-force-strength force-point-strength">${Math.round(point.strength * 100)}%</span>
+      </button>
+    `;
+  }).join('');
+  renderForcePointDetail();
+}
+
+
+function renderForcePointDetail() {
+  const point = selectedForcePoint();
+  if (!point) {
+    dom.forcePointDetail.innerHTML = '';
+    return;
+  }
+  const scene = app.snapshot.stackScene;
+  const direction = point.direction === 'down' ? 'down' : 'up';
+  const originLabel = app.ui.coordOrigin === 'zero' ? '投影左下角 0 点' : '结构中心点';
+  const opacityPercent = Math.round(clamp(Number(scene.forceOpacity) || 1, 0.1, 1) * 100);
+  dom.forcePointDetail.innerHTML = `
+    <div class="force-detail-head">
+      <span>力场详情</span>
+      <span>${direction === 'down' ? '向下' : '向上'} · ${originLabel}</span>
+    </div>
+    <label class="force-detail-name">
+      <span>名称</span>
+      <input type="text" maxlength="120" data-force-field="name" value="${escapeHtml(point.name)}" />
+    </label>
+    <div class="force-detail-fields">
+      <label class="coord-field"><span>X</span><input type="number" step="${app.ui.snap}" data-force-field="x" value="${formatNumber(displayForceCoord(point, 'x'), 3)}" /></label>
+      <label class="coord-field"><span>Y</span><input type="number" step="${app.ui.snap}" data-force-field="y" value="${formatNumber(displayForceCoord(point, 'y'), 3)}" /></label>
+      <label class="coord-field" title="相对默认力场强度的百分比"><span>强度%</span><input type="number" min="0" max="300" step="5" data-force-field="strength" value="${Math.round(point.strength * 100)}" /></label>
+      <label class="coord-field" title="力场以该 X / Y 点为圆心，向外平滑衰减"><span>半径</span><input type="number" min="0.01" step="0.1" data-force-field="radius" value="${formatNumber(point.radius, 3)}" /></label>
+    </div>
+    <div class="force-detail-options">
+      <button class="force-direction-btn ${direction === 'up' ? 'is-active' : ''}" type="button" data-force-direction="up" aria-pressed="${direction === 'up'}">↑ 向上</button>
+      <button class="force-direction-btn ${direction === 'down' ? 'is-active' : ''}" type="button" data-force-direction="down" aria-pressed="${direction === 'down'}">↓ 向下</button>
+      <label class="stack-check"><input type="checkbox" data-force-field="visible" ${point.visible !== false ? 'checked' : ''} />显示</label>
+      <button class="btn btn-ghost force-delete-btn" type="button" data-delete-force="${escapeHtml(point.id)}">删除</button>
+    </div>
+    <div class="force-style-options">
+      <label class="stack-check" title="移除结构原色，改用灰度底材显示力场渐变"><input type="checkbox" data-force-style="grayscale" ${scene.forceGrayscale ? 'checked' : ''} />灰度显示</label>
+      <label class="force-opacity-control" title="力场显示时结构的不透明度">
+        <span>不透明度</span>
+        <input type="range" min="10" max="100" step="5" data-force-style="opacity" value="${opacityPercent}" />
+        <b class="js-force-opacity">${opacityPercent}%</b>
+      </label>
+    </div>
+    <div class="detail-hint">力场只影响三维显示：整体轻微弯曲，蓝色表示向下、橙色表示向上；不改变真实坐标或自动 Z。</div>
+  `;
+}
+
+
+function refreshForcePointTexts() {
+  const points = app.snapshot.stackScene.forcePoints || [];
+  for (const point of points) {
+    const row = dom.forcePointList.querySelector(
+      `[data-select-force="${CSS.escape(point.id)}"]`,
+    );
+    if (!row) continue;
+    const position = row.querySelector('.js-force-pos');
+    if (position) {
+      position.textContent = `X ${formatNumber(displayForceCoord(point, 'x'))} · Y ${formatNumber(displayForceCoord(point, 'y'))}`;
+    }
+    const strength = row.querySelector('.js-force-strength');
+    if (strength) strength.textContent = `${Math.round(point.strength * 100)}%`;
+  }
+}
+
+
+function addForcePoint() {
+  const display = getStackDisplay(app.snapshot);
+  if (!display.bounds || !app.snapshot.stackScene.items.length) {
+    toast('请先向堆叠场加入结构', 'error');
+    return;
+  }
+  const usedNames = new Set(app.snapshot.stackScene.forcePoints.map((point) => point.name));
+  let nameIndex = 1;
+  let name = `力场 ${String(nameIndex).padStart(2, '0')}`;
+  while (usedNames.has(name)) {
+    nameIndex += 1;
+    name = `力场 ${String(nameIndex).padStart(2, '0')}`;
+  }
+  const point = {
+    id: newId('force'),
+    name,
+    x: display.bounds.centerX,
+    y: display.bounds.centerY,
+    direction: 'up',
+    strength: 1,
+    radius: clamp(Math.max(display.bounds.width, display.bounds.depth) * 0.38, 0.25, 10000),
+    visible: true,
+  };
+  app.snapshot.stackScene.forcePoints.push(point);
+  app.ui.forcePointId = point.id;
+  renderForcePoints();
+  renderStackStage(true);
+  queueSnapshotSave();
+  setStatus(`已在 X ${formatNumber(displayForceCoord(point, 'x'))} / Y ${formatNumber(displayForceCoord(point, 'y'))} 添加“${point.name}”`);
+}
+
+
+function deleteForcePoint(pointId) {
+  const point = app.snapshot.stackScene.forcePoints.find((entry) => entry.id === pointId);
+  if (!point) return;
+  app.snapshot.stackScene.forcePoints = app.snapshot.stackScene.forcePoints.filter(
+    (entry) => entry.id !== pointId,
+  );
+  app.ui.forcePointId = app.snapshot.stackScene.forcePoints[0]?.id || null;
+  renderForcePoints();
+  renderStackStage(false);
+  queueSnapshotSave();
+  setStatus(`已删除“${point.name}”`);
+}
+
+
+function setForcePointDirection(pointId, direction) {
+  const point = app.snapshot.stackScene.forcePoints.find((entry) => entry.id === pointId);
+  if (!point) return;
+  point.direction = direction === 'down' ? 'down' : 'up';
+  renderForcePoints();
+  renderStackStage(false);
+  queueSnapshotSave();
+  setStatus(`“${point.name}”已设为${point.direction === 'down' ? '向下' : '向上'}力`);
+}
+
+
 function renderStackList() {
   const display = getStackDisplay(app.snapshot);
   dom.stackCount.textContent = String(app.snapshot.stackScene.items.length);
@@ -2379,6 +2589,9 @@ function renderStackStage(fit = false) {
     selectedId: app.ui.stackId,
     itemAnchors: anchors,
     bounds: display.bounds,
+    forcePoints: app.snapshot.stackScene.forcePoints,
+    forceGrayscale: app.snapshot.stackScene.forceGrayscale,
+    forceOpacity: app.snapshot.stackScene.forceOpacity,
     showDimensions: app.ui.showDimensions,
     dimensionFontScale: app.ui.dimensionFontScale,
     dimensionIds,
@@ -2391,8 +2604,10 @@ function renderStackStage(fit = false) {
 
 function updateStackStats(display) {
   const auto = app.snapshot.stackScene.autoStackZ;
+  const forceCount = app.snapshot.stackScene.forcePoints.length;
   dom.stackStats.innerHTML = `
     <span><b>${app.snapshot.stackScene.items.length}</b> 结构</span>
+    ${forceCount ? `<span><b>${forceCount}</b> 力场</span>` : ''}
     <span><b>${formatNumber(display.totalHeight)}</b> 总高</span>
     <span class="auto-status ${auto ? '' : 'is-off'}"><i></i>${auto ? '自动 Z' : '手动 Z'}</span>
   `;
@@ -3010,6 +3225,7 @@ function addStackItem() {
   computeStack(app.snapshot);
   renderStackList();
   renderStackDetail();
+  renderForcePoints();
   renderStackStage(true);
   queueSnapshotSave();
   setStatus(`已加入“${item.name}”，Z 按 X/Y 投影自动计算`);
@@ -3024,6 +3240,7 @@ function deleteStackItem(itemId) {
   computeStack(app.snapshot);
   renderStackList();
   renderStackDetail();
+  renderForcePoints();
   renderStackStage(false);
   queueSnapshotSave();
 }
@@ -3170,6 +3387,7 @@ function bindStackEvents() {
     localStorage.setItem('structz-coord-origin', app.ui.coordOrigin);
     renderStackList();
     renderStackDetail();
+    renderForcePoints();
     setStatus(`坐标基准已切换为${stackCoordModeLabel()}`);
   });
 
@@ -3344,6 +3562,113 @@ function bindStackEvents() {
     if (['x', 'y', 'z'].includes(field) && !Number.isFinite(Number(event.target.value))) {
       event.target.value = formatNumber(item[field], 3);
       event.target.classList.remove('is-invalid');
+    }
+  });
+}
+
+
+function bindForcePointEvents() {
+  dom.addForcePointBtn.addEventListener('click', addForcePoint);
+
+  dom.forcePointList.addEventListener('click', (event) => {
+    const select = event.target.closest('[data-select-force]');
+    if (!select) return;
+    app.ui.forcePointId = select.dataset.selectForce;
+    renderForcePoints();
+  });
+
+  dom.forcePointDetail.addEventListener('click', (event) => {
+    const direction = event.target.closest('[data-force-direction]');
+    if (direction) {
+      const point = selectedForcePoint();
+      if (point) setForcePointDirection(point.id, direction.dataset.forceDirection);
+      return;
+    }
+    const remove = event.target.closest('[data-delete-force]');
+    if (remove) deleteForcePoint(remove.dataset.deleteForce);
+  });
+
+  dom.forcePointDetail.addEventListener('input', (event) => {
+    const styleField = event.target.dataset.forceStyle;
+    if (styleField) {
+      const scene = app.snapshot.stackScene;
+      if (styleField === 'grayscale') {
+        scene.forceGrayscale = event.target.checked;
+      } else if (styleField === 'opacity') {
+        const percent = Number(event.target.value);
+        if (!Number.isFinite(percent)) return;
+        scene.forceOpacity = clamp(percent / 100, 0.1, 1);
+        const label = event.target.closest('.force-opacity-control')?.querySelector('.js-force-opacity');
+        if (label) label.textContent = `${Math.round(scene.forceOpacity * 100)}%`;
+      }
+      renderStackStage(false);
+      queueSnapshotSave();
+      return;
+    }
+
+    const field = event.target.dataset.forceField;
+    if (!field) return;
+    const point = selectedForcePoint();
+    if (!point) return;
+
+    if (field === 'name') {
+      const name = event.target.value.trim();
+      if (!name) {
+        event.target.classList.add('is-invalid');
+        return;
+      }
+      event.target.classList.remove('is-invalid');
+      point.name = name;
+      refreshForcePointTexts();
+      queueSnapshotSave();
+      return;
+    }
+
+    if (field === 'visible') {
+      point.visible = event.target.checked;
+      renderForcePoints();
+      renderStackStage(false);
+      queueSnapshotSave();
+      setStatus(point.visible ? `已显示“${point.name}”力场` : `已隐藏“${point.name}”力场`);
+      return;
+    }
+
+    const value = Number(event.target.value);
+    if (!Number.isFinite(value)) {
+      event.target.classList.add('is-invalid');
+      return;
+    }
+    event.target.classList.remove('is-invalid');
+    if (field === 'x' || field === 'y') {
+      point[field] = storedForceCoord(field, value);
+    } else if (field === 'strength') {
+      point.strength = clamp(value / 100, 0, 3);
+    } else if (field === 'radius') {
+      point.radius = clamp(value, 0.001, 10000);
+    }
+    refreshForcePointTexts();
+    renderStackStage(false);
+    queueSnapshotSave();
+  });
+
+  dom.forcePointDetail.addEventListener('focusout', (event) => {
+    const field = event.target.dataset.forceField;
+    if (!field) return;
+    const point = selectedForcePoint();
+    if (!point) return;
+    if (field === 'name') {
+      if (!event.target.value.trim()) {
+        event.target.value = point.name;
+        event.target.classList.remove('is-invalid');
+      }
+      renderStackStage(false);
+      return;
+    }
+    if (field === 'x' || field === 'y') {
+      if (!Number.isFinite(Number(event.target.value))) {
+        event.target.value = formatNumber(displayForceCoord(point, field), 3);
+        event.target.classList.remove('is-invalid');
+      }
     }
   });
 }
@@ -4110,6 +4435,7 @@ function bindEvents() {
   bindBaseEvents();
   bindCompositeEvents();
   bindStackEvents();
+  bindForcePointEvents();
   bindDimensionControls();
   bindUIFontControls();
   bindHeaderEvents();

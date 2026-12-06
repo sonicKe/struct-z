@@ -11,6 +11,7 @@ export const PALETTE = [
 
 export const EPSILON = 1e-6;
 export const BASE_SHAPE_TYPES = ['box', 'sphere', 'cylinder', 'wirebond'];
+export const FORCE_DIRECTIONS = ['up', 'down'];
 
 
 export function newId(prefix = 'obj') {
@@ -40,6 +41,106 @@ export function snapValue(value, step, enabled = true) {
 export function formatNumber(value, digits = 2) {
   if (!Number.isFinite(Number(value))) return '0.00';
   return Number(value).toFixed(digits);
+}
+
+
+function finiteNumber(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+
+export function normalizeForcePoint(point = {}, index = 0) {
+  return {
+    id: String(point.id || `force-${index + 1}`),
+    name: String(point.name || '').trim() || `力场 ${String(index + 1).padStart(2, '0')}`,
+    x: finiteNumber(point.x),
+    y: finiteNumber(point.y),
+    direction: point.direction === 'down' ? 'down' : 'up',
+    strength: clamp(finiteNumber(point.strength, 1), 0, 3),
+    radius: clamp(finiteNumber(point.radius, 3), 0.001, 10000),
+    visible: point.visible !== false,
+  };
+}
+
+
+export function normalizeForcePoints(points = []) {
+  return (Array.isArray(points) ? points : []).map((point, index) => (
+    normalizeForcePoint(point, index)
+  ));
+}
+
+
+export function createForceField(points = [], bounds = null, options = {}) {
+  const zScaleValue = Number(options.zScale);
+  const zScale = Number.isFinite(zScaleValue) && zScaleValue > 0 ? zScaleValue : 1;
+  const normalized = normalizeForcePoints(points).filter((point) => point.visible !== false);
+  const source = bounds && Number.isFinite(Number(bounds.width))
+    ? bounds
+    : {
+        minX: -4,
+        maxX: 4,
+        minY: -4,
+        maxY: 4,
+        minZ: 0,
+        maxZ: 4,
+        width: 8,
+        depth: 8,
+        height: 4,
+      };
+  const horizontal = Math.max(Number(source.width) || 0, Number(source.depth) || 0);
+  const vertical = Math.max(Number(source.height) || 0, 0);
+  const amplitude = zScale * clamp(
+    Math.max(horizontal * 0.065, vertical * 0.07),
+    0.05,
+    3.5,
+  );
+  const totalStrength = Math.max(
+    1,
+    normalized.reduce((sum, point) => sum + point.strength, 0),
+  );
+  const minZ = Number(source.minZ) || 0;
+  const maxZ = Number(source.maxZ) || minZ;
+  const height = Math.max(maxZ - minZ, EPSILON);
+  const arrowLength = clamp(
+    Math.max(vertical * 0.15, horizontal * 0.12, 0.38),
+    0.38,
+    2.4,
+  );
+
+  return {
+    active: normalized.length > 0,
+    points: normalized,
+    amplitude,
+    totalStrength,
+    minZ,
+    maxZ,
+    arrowLength,
+    sample(x, y, z) {
+      let weight = 0;
+      let nearestDistance = Infinity;
+      for (const point of normalized) {
+        const dx = Number(x) - point.x;
+        const dy = Number(y) - point.y;
+        const distance = Math.hypot(dx, dy);
+        nearestDistance = Math.min(nearestDistance, distance);
+        if (point.radius <= 0 || distance >= point.radius || point.strength <= 0) continue;
+        const radial = 1 - (distance * distance) / (point.radius * point.radius);
+        const falloff = radial * radial;
+        weight += (point.direction === 'down' ? -1 : 1) * point.strength * falloff;
+      }
+      const heightRatio = clamp(((Number(z) || 0) - minZ) / height, 0, 1);
+      const displacement = weight * amplitude;
+      const intensity = clamp(Math.abs(weight) / totalStrength, 0, 1)
+        * (0.45 + heightRatio * 0.55);
+      return {
+        weight,
+        displacement,
+        intensity,
+        nearestDistance,
+      };
+    },
+  };
 }
 
 

@@ -124,6 +124,27 @@ class CompositeStructure(BaseModel):
         return value
 
 
+class ForcePoint(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=1, max_length=120)
+    name: str = Field(default="力场", min_length=1, max_length=120)
+    x: float = Field(default=0, ge=-10000, le=10000)
+    y: float = Field(default=0, ge=-10000, le=10000)
+    direction: Literal["up", "down"] = "up"
+    strength: float = Field(default=1, ge=0, le=3)
+    radius: float = Field(default=3, gt=0, le=10000)
+    visible: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("力场名称不能为空")
+        return value
+
+
 class StackItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -160,6 +181,9 @@ class StackScene(BaseModel):
     baseZ: float = 0
     stackGap: float = Field(default=0, ge=0, le=100)
     items: list[StackItem] = Field(default_factory=list, max_length=2000)
+    forcePoints: list[ForcePoint] = Field(default_factory=list, max_length=100)
+    forceGrayscale: bool = False
+    forceOpacity: float = Field(default=1, ge=0.1, le=1)
 
     @field_validator("items")
     @classmethod
@@ -167,6 +191,14 @@ class StackScene(BaseModel):
         ids = [item.id for item in value]
         if len(ids) != len(set(ids)):
             raise ValueError("堆叠场景内存在重复的实例 ID")
+        return value
+
+    @field_validator("forcePoints")
+    @classmethod
+    def check_force_point_ids(cls, value: list[ForcePoint]) -> list[ForcePoint]:
+        ids = [item.id for item in value]
+        if len(ids) != len(set(ids)):
+            raise ValueError("堆叠场景内存在重复的力场点 ID")
         return value
 
 

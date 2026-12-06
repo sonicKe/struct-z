@@ -5,10 +5,12 @@ import {
   baseToBox,
   buildCompositeInstancesFromStack,
   computeStack,
+  createForceField,
   getBoxesBounds,
   getCompositeDesign,
   getStackDisplay,
   getWireBondLayout,
+  normalizeForcePoints,
 } from '../public/js/geometry.js';
 
 
@@ -491,4 +493,87 @@ test('composite creates from stack preserve rotated and mirrored world geometry'
     assert.ok(Math.abs(box.y - (source.y - sourceBounds.centerY)) < 1e-9);
     assert.ok(Math.abs(box.z - (source.z - sourceBounds.minZ)) < 1e-9);
   });
+});
+
+
+test('force field bends every layer and fades toward the radius', () => {
+  const bounds = {
+    minX: -2,
+    maxX: 2,
+    minY: -2,
+    maxY: 2,
+    minZ: 0,
+    maxZ: 4,
+    width: 4,
+    depth: 4,
+    height: 4,
+  };
+  const field = createForceField([
+    {
+      id: 'force-1',
+      name: '向上力',
+      x: 0,
+      y: 0,
+      direction: 'up',
+      strength: 1,
+      radius: 2,
+    },
+  ], bounds);
+
+  const centerTop = field.sample(0, 0, 4);
+  const centerBottom = field.sample(0, 0, 0);
+  const nearEdge = field.sample(1.8, 0, 4);
+  const outside = field.sample(2.1, 0, 4);
+
+  assert.ok(centerTop.displacement > 0);
+  assert.ok(Math.abs(centerTop.displacement - centerBottom.displacement) < 1e-9);
+  assert.ok(centerTop.displacement > nearEdge.displacement);
+  assert.equal(outside.displacement, 0);
+  assert.ok(centerTop.intensity > nearEdge.intensity);
+});
+
+
+test('downward force reverses displacement and normalization keeps values safe', () => {
+  const field = createForceField([
+    {
+      id: 'force-1',
+      name: '向下力',
+      x: 0,
+      y: 0,
+      direction: 'down',
+      strength: 1,
+      radius: 3,
+    },
+  ], {
+    minX: -2,
+    maxX: 2,
+    minY: -2,
+    maxY: 2,
+    minZ: 0,
+    maxZ: 4,
+    width: 4,
+    depth: 4,
+    height: 4,
+  });
+  assert.ok(field.sample(0, 0, 4).displacement < 0);
+
+  const [point] = normalizeForcePoints([
+    {
+      id: 'raw',
+      name: '  ',
+      x: '1.5',
+      y: '-2',
+      direction: 'sideways',
+      strength: 99,
+      radius: 0,
+      visible: false,
+    },
+  ]);
+  assert.equal(point.name, '力场 01');
+  assert.equal(point.x, 1.5);
+  assert.equal(point.y, -2);
+  assert.equal(point.direction, 'up');
+  assert.equal(point.strength, 3);
+  assert.equal(point.radius, 0.001);
+  assert.equal(point.visible, false);
 });

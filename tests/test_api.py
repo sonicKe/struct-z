@@ -770,6 +770,50 @@ def test_stack_presentation_flags_round_trip(client: TestClient) -> None:
     assert loaded == saved
 
 
+def test_force_points_round_trip_and_validate_ids(client: TestClient) -> None:
+    sample = load_sample(client)
+    sample["stackScene"]["forceGrayscale"] = True
+    sample["stackScene"]["forceOpacity"] = 0.45
+    sample["stackScene"]["forcePoints"] = [
+        {
+            "id": "force-1",
+            "name": "中心上拱",
+            "x": 1.25,
+            "y": -0.75,
+            "direction": "up",
+            "strength": 1.4,
+            "radius": 3.2,
+            "visible": True,
+        },
+        {
+            "id": "force-2",
+            "name": "边缘下压",
+            "x": -2,
+            "y": 1,
+            "direction": "down",
+            "strength": 0.6,
+            "radius": 1.8,
+            "visible": False,
+        },
+    ]
+
+    response = client.put("/api/project", json=sample)
+    assert response.status_code == 200, response.text
+    saved_scene = response.json()["stackScene"]
+    assert saved_scene["forcePoints"] == sample["stackScene"]["forcePoints"]
+    assert saved_scene["forceGrayscale"] is True
+    assert saved_scene["forceOpacity"] == 0.45
+    loaded_scene = client.get("/api/project").json()["stackScene"]
+    assert loaded_scene["forcePoints"] == saved_scene["forcePoints"]
+    assert loaded_scene["forceGrayscale"] is True
+    assert loaded_scene["forceOpacity"] == 0.45
+
+    duplicate = copy.deepcopy(sample)
+    duplicate["stackScene"]["forcePoints"][1]["id"] = "force-1"
+    rejected = client.put("/api/project", json=duplicate)
+    assert rejected.status_code == 422, rejected.text
+
+
 def test_wirebond_and_free_placement_round_trip(client: TestClient) -> None:
     sample = load_sample(client)
     sample["baseStructures"].append(
@@ -934,6 +978,9 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
     db.init_user_db("A00000000")
     with sqlite3.connect(user_database) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(stack_items)").fetchall()}
+        scene_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(stack_scenes)").fetchall()
+        }
         base_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(base_structures)").fetchall()
         }
@@ -945,6 +992,9 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
             "SELECT shape_type FROM base_structures WHERE id = 'base-1'"
         ).fetchone()
     assert {"mirror_x", "mirror_y", "visible", "show_dimensions", "free_placement"} <= columns
+    assert "force_points_json" in scene_columns
+    assert "force_grayscale" in scene_columns
+    assert "force_opacity" in scene_columns
     assert "shape_type" in base_columns
     assert row == ("保留实例", 5, 6, 7, 90, 0, 0, 1, 1, 0)
     assert base_shape == ("box",)
@@ -958,6 +1008,7 @@ def test_legacy_stack_columns_are_migrated_without_losing_data(tmp_path, monkeyp
     assert item.showDimensions is True
     assert item.freePlacement is False
     assert snapshot.baseStructures[0].shapeType == "box"
+    assert snapshot.stackScene.forcePoints == []
 
 
 def test_legacy_workspace_is_migrated_once_to_the_first_admin(

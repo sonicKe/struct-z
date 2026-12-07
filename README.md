@@ -1,6 +1,6 @@
-# Silicon Desk / STRUCT.Z + FP-POWER 2D V2.2.0
+# Silicon Desk / STRUCT.Z + FP-POWER 2D V2.3.0
 
-> V2.2.0：STRUCT.Z 新增堆叠力场，支持多个落点的向上 / 向下施力、真实弧面弯曲与渐变受力着色，并可切换灰度显示和调整透明度；透视视图可绕到 Z=0 以下仰视。同步更新 FP-POWER 2D 需求汇总。上一基线 V2.1.1 修正键合线在大高差焊盘之间的线弧。
+> V2.3.0：FP-POWER 2D 新增「Power Map」导出（PNG 热力图 + 网格 Excel），功耗展示与 Excel 报告补充每个实例的 X / Y 尺寸和坐标，并新增「逐实例标注」开关；FP-POWER 2D 实现版本升至 2.1.0。上一基线 V2.2.0 新增堆叠力场与 Z=0 以下仰视。
 
 Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提供 4 个入口：3D 堆叠、Floorplan、功耗和性能。其中 3D 堆叠（STRUCT.Z）和 Floorplan（FP-POWER 2D）已经可用；功耗和性能模块仍标注为开发中。
 
@@ -70,7 +70,7 @@ FP-POWER 2D 作为 Silicon Desk 的第二个工具，与 STRUCT.Z 一起发布�
 
 ### 发布方式
 
-V2.2.0 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含联合主页、统一账号和 FP-POWER 2D。
+V2.3.0 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含联合主页、统一账号和 FP-POWER 2D。
 
 ### 源码运行
 

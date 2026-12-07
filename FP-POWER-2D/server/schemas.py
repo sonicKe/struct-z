@@ -349,3 +349,30 @@ class PowerReportRequest(BaseModel):
     rows: list[list[Any]] = Field(default_factory=list, max_length=20000)
     totals: list[Any] | None = None
     filename: str = Field(default="power-report.xlsx", max_length=160)
+
+
+class PowerMapInstance(BaseModel):
+    name: str = Field(default="", max_length=160)
+    moduleName: str = Field(default="", max_length=160)
+    kind: Literal["leaf", "composite"] = "leaf"
+    x: float = Field(default=0.0, ge=-1e9, le=1e9)
+    y: float = Field(default=0.0, ge=-1e9, le=1e9)
+    width: float = Field(default=1.0, gt=0, le=1e9)
+    height: float = Field(default=1.0, gt=0, le=1e9)
+    power: float = Field(default=0.0, ge=0, le=1e12)
+    density: float = Field(default=0.0, ge=0, le=1e12)
+    color: str = Field(default="#4F7CFF", max_length=32)
+    domains: str = Field(default="", max_length=500)
+    dates: str = Field(default="", max_length=200)
+
+
+class PowerMapRequest(BaseModel):
+    chipName: str = Field(default="", max_length=160)
+    chipWidth: float = Field(default=1.0, gt=0, le=1e9)
+    chipHeight: float = Field(default=1.0, gt=0, le=1e9)
+    filters: list[str] = Field(default_factory=list, max_length=16)
+    metric: Literal["peak", "density"] = "density"
+    gridCols: int = Field(default=100, ge=10, le=400)
+    gridRows: int = Field(default=100, ge=10, le=400)
+    instances: list[PowerMapInstance] = Field(default_factory=list, max_length=6000)
+    filename: str = Field(default="power-map.xlsx", max_length=160)

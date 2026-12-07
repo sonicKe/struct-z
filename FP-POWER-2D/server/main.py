@@ -47,11 +47,13 @@ from .schemas import (
     ModuleImportRequest,
     ProjectContent,
     ProjectCopyRequest,
+    PowerMapRequest,
     PowerReportRequest,
     PropertyKeyContent,
     ShareRequest,
 )
 from .power_report import build_power_workbook, safe_report_filename
+from .power_map import build_power_map_workbook, safe_map_filename
 from .store import (
     count_owned,
     copy_project,
@@ -154,6 +156,33 @@ def api_power_report(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     requested_name = safe_report_filename(payload.filename)
+    disposition = (
+        f"attachment; filename={fallback_name}; "
+        f"filename*=UTF-8''{quote(requested_name, safe='')}"
+    )
+    return Response(
+        content=content.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": disposition, "Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/power-map")
+def api_power_map(
+    payload: PowerMapRequest,
+    _: AuthUser = Depends(require_user),
+) -> Response:
+    content, fallback_name = build_power_map_workbook(
+        chip_name=payload.chipName,
+        chip_width=payload.chipWidth,
+        chip_height=payload.chipHeight,
+        filters=payload.filters,
+        metric=payload.metric,
+        grid_cols=payload.gridCols,
+        grid_rows=payload.gridRows,
+        instances=[instance.model_dump() for instance in payload.instances],
+    )
+    requested_name = safe_map_filename(payload.filename or f"{payload.chipName or 'chip'}-power-map.xlsx")
     disposition = (
         f"attachment; filename={fallback_name}; "
         f"filename*=UTF-8''{quote(requested_name, safe='')}"

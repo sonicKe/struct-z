@@ -43,9 +43,10 @@ const CONFIG_KIND_META = {
 };
 const INSTANCE_DISPLAY_STORAGE_KEY = "power2d.instanceDisplay";
 const FLOORPLAN_FIELDS_STORAGE_KEY = "power2d.floorplanFields";
-const POWER_FIELDS_STORAGE_KEY = "power2d.powerFields";
+const POWER_FIELDS_STORAGE_KEY = "power2d.powerFields.v2";
+const POWER_ANNOTATE_ALL_KEY = "power2d.powerAnnotateAll";
 const DEFAULT_FLOORPLAN_FIELDS = ["instanceName", "moduleName", "dimensions", "area"];
-const DEFAULT_POWER_FIELDS = ["moduleName", "power", "density", "effectiveDate"];
+const DEFAULT_POWER_FIELDS = ["moduleName", "dimensions", "coordinates", "power", "density", "effectiveDate"];
 const ANNOTATION_CUSTOM_LIMIT = 4;
 const storedInstanceDisplay = (() => {
   try {
@@ -60,6 +61,24 @@ function loadStoredFieldSet(key, fallback) {
     return new Set(Array.isArray(value) && value.length ? value : fallback);
   } catch {
     return new Set(fallback);
+  }
+}
+
+function loadStoredFlag(key, fallback) {
+  try {
+    const value = localStorage.getItem(key);
+    if (value === null) return fallback;
+    return value === "1" || value === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStoredFlag(key, value) {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // Display preferences are optional and must never block editing.
   }
 }
 
@@ -100,6 +119,7 @@ const state = {
   instanceLabelColor: safeColor(storedInstanceDisplay.instanceLabelColor || "#0F172A", "#0F172A"),
   floorplanFields: loadStoredFieldSet(FLOORPLAN_FIELDS_STORAGE_KEY, DEFAULT_FLOORPLAN_FIELDS),
   powerFields: loadStoredFieldSet(POWER_FIELDS_STORAGE_KEY, DEFAULT_POWER_FIELDS),
+  powerAnnotateAll: loadStoredFlag(POWER_ANNOTATE_ALL_KEY, true),
   powerMode: "single",
   powerCompareProjectIds: new Set(),
   powerCompareDates: new Set(),
@@ -196,6 +216,16 @@ function fmtArea(value) {
   return `${(numberValue(value) / 1_000_000).toFixed(2)} mm²`;
 }
 
+// 坐标与网格尺寸一律按 µm 展示，避免同一行里混用 mm。
+function fmtMicro(value) {
+  const n = numberValue(value);
+  return n.toFixed(Math.abs(n % 1) > 1e-9 ? 1 : 0);
+}
+
+function fmtCoord(value) {
+  return fmtMicro(value);
+}
+
 function fmtPower(value) {
   const n = numberValue(value);
   if (Math.abs(n) >= 1000) return `${(n / 1000).toFixed(2)} W`;
@@ -242,6 +272,7 @@ function displayFieldDefinitions() {
     { key: "instanceName", label: "实例名" },
     { key: "moduleName", label: "模块名" },
     { key: "dimensions", label: "尺寸" },
+    { key: "coordinates", label: "坐标" },
     { key: "area", label: "面积" },
     { key: "power", label: "功耗" },
     { key: "density", label: "功耗密度" },
@@ -526,6 +557,24 @@ function fmtSummaryPowerCell(value, hasData) {
   return hasData ? fmtPower(value) : '<span class="muted">—</span>';
 }
 
+function powerGroupSizeText(row) {
+  const sizes = uniquePowerLabels((row.instances || []).map(
+    (instance) => `${fmtMicro(instance.width)} × ${fmtMicro(instance.height)}`,
+  ));
+  if (!sizes.length) return "—";
+  if (sizes.length <= 3) return sizes.join(" / ");
+  return `${sizes.slice(0, 3).join(" / ")} +${sizes.length - 3}`;
+}
+
+function powerGroupCoordText(row) {
+  const coords = uniquePowerLabels((row.instances || []).map(
+    (instance) => `${fmtMicro(instance.x)}, ${fmtMicro(instance.y)}`,
+  ));
+  if (!coords.length) return "—";
+  if (coords.length <= 3) return coords.join(" / ");
+  return `${coords.slice(0, 3).join(" / ")} +${coords.length - 3}`;
+}
+
 function resetPowerFilters() {
   state.powerFilterPvt = "";
   state.powerFilterScenario = "__all__";
@@ -784,6 +833,8 @@ function renderPowerTable(model) {
     return `<tr>
       <td><div class="power-module-cell"><span class="power-module-swatch" style="background:${safeColor(row.color)}"></span><span class="power-module-copy"><strong title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</strong><small>${kind} · ${escapeHtml(scenario)}</small></span></div></td>
       <td class="num">${row.count}</td>
+      <td class="mono">${escapeHtml(powerGroupSizeText(row))}</td>
+      <td class="mono">${escapeHtml(powerGroupCoordText(row))}</td>
       <td>${escapeHtml(row.datesLabel)}${row.dateFallback ? '<span class="date-fallback" title="目标日期之前无数据，已向后退回最近日期">↩</span>' : ""}</td>
       ${domainCells}
       <td class="num power-unit">${fmtPower(row.unit)}</td>
@@ -796,7 +847,7 @@ function renderPowerTable(model) {
   container.innerHTML = `
     <table class="power-table">
       <thead><tr>
-        <th>模块</th><th class="num">数量</th><th>日期</th>
+        <th>模块</th><th class="num">数量</th><th>尺寸 (µm)</th><th>坐标 (µm)</th><th>日期</th>
         ${domainHeaders}
         <th class="num" title="筛选范围内的单实例峰值">单实例峰值</th>
         <th class="num" title="单实例峰值 × 数量">汇总功耗</th>
@@ -805,7 +856,7 @@ function renderPowerTable(model) {
       <tbody>${body}</tbody>
       <tfoot><tr>
         <td>合计 <span class="muted">${model.rows.length} 种模块</span></td>
-        <td class="num">${model.totalCount}</td><td></td>
+        <td class="num">${model.totalCount}</td><td></td><td></td><td></td>
         ${totalDomainCells}
         <td class="num muted">—</td>
         <td class="num power-value">${fmtPower(model.totalAggregate)}</td>
@@ -1090,29 +1141,8 @@ function powerHeatColor(ratio) {
   return `hsl(${hue.toFixed(0)} 78% ${lightness.toFixed(0)}%)`;
 }
 
-function renderPowerFloorplan() {
-  const stage = $("#powerFloorplanStage");
-  const summaryBox = $("#powerFloorplanSummary");
-  const hint = $("#powerFloorplanHint");
-  const chip = state.activeChip;
-  const metric = $("#powerFloorplanMetric");
-  const heat = $("#powerFloorplanHeat");
-  if (metric) metric.value = state.powerFloorplanMetric;
-  if (heat) heat.checked = state.powerFloorplanHeat;
-  renderDisplayFieldControls(
-    $("#powerDisplayFields"),
-    state.powerFields,
-    POWER_FIELDS_STORAGE_KEY,
-    () => renderPowerFloorplan(),
-  );
-  if (!stage || !summaryBox) return;
-  if (!chip) {
-    stage.innerHTML = '<div class="power-table-empty"><strong>没有可展示的 Chip</strong><span>请先在 Floorplan 页面创建或选择 Chip。</span></div>';
-    summaryBox.innerHTML = "";
-    if (hint) hint.textContent = "单项目模式下展示当前 Chip 的只读功耗视图。";
-    return;
-  }
-  const instances = (chip.instances || []).map((instance) => {
+function powerFloorplanInstances(chip) {
+  return (chip?.instances || []).map((instance) => {
     const module = instance.module || state.modules.find((entry) => entry.id === instance.moduleId) || {};
     const filtered = filterEntriesForPower(collectModuleEntries(module));
     const effective = selectEffectiveDateEntries(filtered, state.powerFilterDate);
@@ -1126,8 +1156,36 @@ function renderPowerFloorplan() {
       effectiveDates: effective.effectiveDates,
       fallback: effective.fallback,
       density: summary.peak / area,
+      area,
     };
   });
+}
+
+function renderPowerFloorplan() {
+  const stage = $("#powerFloorplanStage");
+  const summaryBox = $("#powerFloorplanSummary");
+  const hint = $("#powerFloorplanHint");
+  const chip = state.activeChip;
+  const metric = $("#powerFloorplanMetric");
+  const heat = $("#powerFloorplanHeat");
+  const annotateAll = $("#powerAnnotateAll");
+  if (metric) metric.value = state.powerFloorplanMetric;
+  if (heat) heat.checked = state.powerFloorplanHeat;
+  if (annotateAll) annotateAll.checked = Boolean(state.powerAnnotateAll);
+  renderDisplayFieldControls(
+    $("#powerDisplayFields"),
+    state.powerFields,
+    POWER_FIELDS_STORAGE_KEY,
+    () => renderPowerFloorplan(),
+  );
+  if (!stage || !summaryBox) return;
+  if (!chip) {
+    stage.innerHTML = '<div class="power-table-empty"><strong>没有可展示的 Chip</strong><span>请先在 Floorplan 页面创建或选择 Chip。</span></div>';
+    summaryBox.innerHTML = "";
+    if (hint) hint.textContent = "单项目模式下展示当前 Chip 的只读功耗视图。";
+    return;
+  }
+  const instances = powerFloorplanInstances(chip);
   const totalPower = instances.reduce((sum, item) => sum + item.summary.peak, 0);
   const totalArea = instances.reduce((sum, item) => sum + numberValue(item.instance.width) * numberValue(item.instance.height) / 1_000_000, 0);
   const chipDensity = totalArea > 0 ? totalPower / totalArea : 0;
@@ -1175,7 +1233,7 @@ function renderPowerFloorplan() {
       getValue: getAnnotationValue,
       width: nodeWidth,
       height: nodeHeight,
-      hideDimensions: dimensionOwners.get(dimensionKey) !== instance.id,
+      hideDimensions: state.powerAnnotateAll ? false : dimensionOwners.get(dimensionKey) !== instance.id,
       badgeHtml,
       extraTitle: fallback ? "日期回退：目标日期之前无数据，已向后取最近数据" : "",
     });
@@ -1566,6 +1624,9 @@ async function exportPowerExcel() {
       { label: "模块", numeric: false },
       { label: "类型", numeric: false },
       { label: "数量", numeric: true, format: "0" },
+      { label: "X 尺寸 (µm)", numeric: true, format: "0" },
+      { label: "Y 尺寸 (µm)", numeric: true, format: "0" },
+      { label: "坐标 (µm)", numeric: false },
       { label: "日期", numeric: false },
       ...(showDomains ? model.domains.map((domain) => ({ label: `${domain} 单实例 (mW)`, numeric: true, format: "0.00" })) : []),
       { label: "单实例峰值 (mW)", numeric: true, format: "0.00" },
@@ -1576,6 +1637,9 @@ async function exportPowerExcel() {
       row.name,
       row.kind === "composite" ? "组合模块" : "基础模块",
       row.count,
+      numberValue((row.instances || [])[0]?.width),
+      numberValue((row.instances || [])[0]?.height),
+      powerGroupCoordText(row),
       row.datesLabel,
       ...(showDomains ? model.domains.map((domain) => row.domainMap.has(domain) ? row.domainMap.get(domain) : null) : []),
       row.unit,
@@ -1586,6 +1650,9 @@ async function exportPowerExcel() {
       "合计",
       `${model.rows.length} 种模块`,
       model.totalCount,
+      null,
+      null,
+      "",
       "",
       ...(showDomains ? model.domains.map((domain) => model.domainTotals[domain] || 0) : []),
       null,
@@ -1639,6 +1706,304 @@ async function exportPowerExcel() {
       button.textContent = originalText;
     }
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * Power Map 导出：与「导出 Excel」的功耗明细是两份独立文件
+ *   PNG  : 前端用 SVG 绘制后栅格化，中文与颜色与页面一致
+ *   Excel: POST /api/power-map，生成 Power Map 网格 + Modules 明细
+ * ------------------------------------------------------------------ */
+
+function powerMapBaseName(model) {
+  const chipName = String(model?.chip?.name || "fp-power-2d").replace(/[\\/:*?"<>|]+/g, "-").trim() || "fp-power-2d";
+  const date = state.powerFilterDate && state.powerFilterDate !== "__all__" ? state.powerFilterDate : todayIso();
+  return `${chipName}-power-map-${date}`;
+}
+
+function buildPowerMapModel(chip) {
+  const instances = powerFloorplanInstances(chip);
+  const totalPower = instances.reduce((sum, item) => sum + item.summary.peak, 0);
+  const totalArea = instances.reduce((sum, item) => sum + item.area, 0);
+  const metricOf = (item) => (state.powerFloorplanMetric === "density" ? item.density : item.summary.peak);
+  const maxMetric = Math.max(0, ...instances.map(metricOf));
+  return {
+    chip,
+    instances,
+    totalPower,
+    totalArea,
+    chipDensity: totalArea > 0 ? totalPower / totalArea : 0,
+    maxMetric,
+    metric: state.powerFloorplanMetric,
+    filterLabels: {
+      pvt: state.powerFilterPvt === "__all__" ? "全部 PVT" : state.powerFilterPvt,
+      scenario: state.powerFilterScenario === "__all__" ? "全部场景" : state.powerFilterScenario,
+      domain: state.powerFilterDomain === "__all__" ? "全部电源域" : state.powerFilterDomain,
+      date: state.powerFilterDate && state.powerFilterDate !== "__all__" ? state.powerFilterDate : "全部日期",
+    },
+  };
+}
+
+function niceScaleBarMicro(target) {
+  const value = Math.max(1, numberValue(target));
+  const exponent = Math.floor(Math.log10(value));
+  const base = Math.pow(10, exponent);
+  for (const factor of [5, 2, 1]) {
+    if (base * factor <= value) return base * factor;
+  }
+  return base;
+}
+
+function powerMapSvg(model, { widthPx = 1920, showLabels = true } = {}) {
+  const chip = model.chip;
+  const margin = 40;
+  const headerH = 104;
+  const footerH = 68;
+  const mapW = Math.max(320, widthPx - margin * 2);
+  const scale = mapW / Math.max(1, numberValue(chip.width, 1));
+  const mapH = Math.max(120, numberValue(chip.height, 1) * scale);
+  const totalH = headerH + mapH + footerH;
+  const originX = margin;
+  const originY = headerH;
+  const fontFamily = "'Microsoft YaHei','PingFang SC','Noto Sans SC','Segoe UI',sans-serif";
+  const metricLabel = model.metric === "density" ? "功耗密度" : "单实例功耗";
+  const fmtMetric = (item) => (model.metric === "density" ? `${item.density.toFixed(2)} mW/mm²` : fmtPower(item.summary.peak));
+  const parts = [];
+  parts.push(`<rect x="0" y="0" width="${widthPx}" height="${totalH}" fill="#ffffff"/>`);
+  parts.push(`<rect x="${originX}" y="${originY}" width="${mapW.toFixed(1)}" height="${mapH.toFixed(1)}" fill="#f8fafc" stroke="#aab9cf" stroke-width="1.2"/>`);
+
+  const grid = numberValue(chip.grid, 0);
+  if (grid > 0) {
+    const step = grid * scale;
+    if (step >= 10) {
+      const lines = [];
+      for (let x = originX + step; x < originX + mapW - 0.5; x += step) {
+        lines.push(`<line x1="${x.toFixed(1)}" y1="${originY}" x2="${x.toFixed(1)}" y2="${(originY + mapH).toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
+      }
+      for (let y = originY + step; y < originY + mapH - 0.5; y += step) {
+        lines.push(`<line x1="${originX}" y1="${y.toFixed(1)}" x2="${(originX + mapW).toFixed(1)}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
+      }
+      parts.push(`<g>${lines.join("")}</g>`);
+    }
+  }
+
+  const labelledModules = new Set();
+  for (const item of model.instances) {
+    const { instance, summary, density } = item;
+    const x = originX + numberValue(instance.x) * scale;
+    const y = originY + numberValue(instance.y) * scale;
+    const w = Math.max(1, numberValue(instance.width) * scale);
+    const h = Math.max(1, numberValue(instance.height) * scale);
+    const metricValue = model.metric === "density" ? density : summary.peak;
+    const ratio = model.maxMetric > 0 ? metricValue / model.maxMetric : 0;
+    const fill = summary.conditionCount ? powerHeatColor(ratio) : "#e2e8f0";
+    parts.push(`<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${fill}" fill-opacity="0.92" stroke="#0f172a" stroke-opacity="0.55" stroke-width="1.4"/>`);
+    if (!showLabels || w < 52 || h < 24) continue;
+    if (state.powerAnnotateAll === false) {
+      const moduleKey = instance.moduleId || instance.name || "";
+      if (labelledModules.has(moduleKey)) continue;
+      labelledModules.add(moduleKey);
+    }
+    const rows = [];
+    const name = String(instance.name || "");
+    if (name) rows.push({ text: name, size: 12, weight: 700 });
+    if (w >= 92 && h >= 42) {
+      rows.push({ text: `${fmtMicro(instance.width)} × ${fmtMicro(instance.height)} µm`, size: 11, weight: 400 });
+      rows.push({ text: `${fmtMicro(instance.x)}, ${fmtMicro(instance.y)} µm`, size: 11, weight: 400 });
+    }
+    if (w >= 140 && h >= 62) rows.push({ text: fmtMetric(item), size: 10.5, weight: 400 });
+    if (!rows.length) continue;
+    const lineH = 13.5;
+    let textWidth = 0;
+    for (const row of rows) textWidth = Math.max(textWidth, row.text.length * row.size * 0.56);
+    const boxW = Math.min(w - 6, textWidth + 8);
+    const boxH = rows.length * lineH + 5;
+    if (boxW < 18 || boxH > h - 6) continue;
+    const bx = x + 3;
+    const by = y + 3;
+    parts.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${boxW.toFixed(1)}" height="${boxH.toFixed(1)}" rx="3" fill="#ffffff" fill-opacity="0.88"/>`);
+    rows.forEach((row, index) => {
+      const ty = by + 3 + row.size + index * lineH;
+      parts.push(`<text x="${(bx + 4).toFixed(1)}" y="${ty.toFixed(1)}" font-family="${fontFamily}" font-size="${row.size}" font-weight="${row.weight}" fill="#0f172a">${escapeHtml(row.text)}</text>`);
+    });
+  }
+
+  parts.push(`<text x="${margin}" y="42" font-family="${fontFamily}" font-size="26" font-weight="700" fill="#0f172a">${escapeHtml(String(chip.name || "Chip"))} · Power Map</text>`);
+  const subtitle = `${model.filterLabels.pvt} · ${model.filterLabels.scenario} · ${model.filterLabels.domain} · 日期 ${model.filterLabels.date} · 标注 ${metricLabel}`;
+  parts.push(`<text x="${margin}" y="70" font-family="${fontFamily}" font-size="14" fill="#475569">${escapeHtml(subtitle)}</text>`);
+  parts.push(`<text x="${widthPx - margin}" y="42" text-anchor="end" font-family="${fontFamily}" font-size="14" font-weight="600" fill="#475569">${escapeHtml(fmtPower(model.totalPower))} · ${model.chipDensity.toFixed(2)} mW/mm²</text>`);
+  parts.push(`<text x="${widthPx - margin}" y="70" text-anchor="end" font-family="${fontFamily}" font-size="12" fill="#64748b">${escapeHtml(`${fmtMicro(chip.width)} × ${fmtMicro(chip.height)} µm`)}</text>`);
+
+  const legendY = totalH - 34;
+  const stops = [0, 0.25, 0.5, 0.75, 1].map((t) => `<stop offset="${t * 100}%" stop-color="${powerHeatColor(t)}"/>`).join("");
+  parts.push(`<defs><linearGradient id="pm-heat" x1="0" x2="1" y1="0" y2="0">${stops}</linearGradient></defs>`);
+  parts.push(`<rect x="${margin}" y="${legendY}" width="180" height="12" rx="3" fill="url(#pm-heat)" stroke="#cbd5e1"/>`);
+  parts.push(`<text x="${margin}" y="${legendY + 26}" font-family="${fontFamily}" font-size="11" fill="#64748b">低</text>`);
+  parts.push(`<text x="${margin + 180}" y="${legendY + 26}" text-anchor="end" font-family="${fontFamily}" font-size="11" fill="#64748b">高</text>`);
+  parts.push(`<text x="${margin + 194}" y="${legendY + 12}" font-family="${fontFamily}" font-size="12" fill="#475569">${escapeHtml(metricLabel)}（相对当前最大值）</text>`);
+
+  const barMicro = niceScaleBarMicro(chip.width / 6);
+  const barPx = Math.max(20, barMicro * scale);
+  const barX = widthPx - margin - barPx;
+  const barY = legendY + 6;
+  parts.push(`<line x1="${barX.toFixed(1)}" y1="${barY.toFixed(1)}" x2="${(barX + barPx).toFixed(1)}" y2="${barY.toFixed(1)}" stroke="#334155" stroke-width="3"/>`);
+  parts.push(`<text x="${(barX + barPx / 2).toFixed(1)}" y="${(barY - 6).toFixed(1)}" text-anchor="middle" font-family="${fontFamily}" font-size="11" fill="#475569">${escapeHtml(barMicro >= 1000 ? `${(barMicro / 1000).toFixed(barMicro % 1000 ? 1 : 0)} mm` : `${barMicro} µm`)}</text>`);
+  parts.push(`<text x="${margin}" y="${totalH - 6}" font-family="${fontFamily}" font-size="10" fill="#94a3b8">FP POWER 2D · 单位 µm / mW / mW·mm⁻² · 生成 ${escapeHtml(new Date().toLocaleString("zh-CN"))}</text>`);
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${totalH}" viewBox="0 0 ${widthPx} ${totalH}">${parts.join("")}</svg>`;
+  return { svg, width: widthPx, height: totalH };
+}
+
+async function svgToPngBlob(svgText, widthPx, heightPx, pixelRatio = 2) {
+  const source = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(source);
+  try {
+    const image = new Image();
+    image.decoding = "sync";
+    await new Promise((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("PNG 渲染失败"));
+      image.src = url;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(widthPx * pixelRatio);
+    canvas.height = Math.round(heightPx * pixelRatio);
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("PNG 编码失败");
+    return blob;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function exportPowerMapPng(model, showLabels) {
+  const rendered = powerMapSvg(model, { widthPx: 1920, showLabels });
+  const blob = await svgToPngBlob(rendered.svg, rendered.width, rendered.height, 2);
+  triggerDownload(blob, `${powerMapBaseName(model)}.png`);
+}
+
+async function exportPowerMapExcel(model, gridSize) {
+  const payload = {
+    chipName: model.chip.name || "",
+    chipWidth: numberValue(model.chip.width),
+    chipHeight: numberValue(model.chip.height),
+    filters: [
+      `PVT: ${model.filterLabels.pvt}`,
+      `Scenario: ${model.filterLabels.scenario}`,
+      `Domain: ${model.filterLabels.domain}`,
+      `Date: ${model.filterLabels.date}`,
+      `Metric: ${model.metric === "density" ? "density" : "peak"}`,
+    ],
+    metric: model.metric,
+    gridCols: gridSize,
+    gridRows: gridSize,
+    instances: model.instances.map(({ instance, module, summary, density, effectiveDates }) => ({
+      name: instance.name || "",
+      moduleName: module.name || "",
+      kind: module.kind === "composite" ? "composite" : "leaf",
+      x: numberValue(instance.x),
+      y: numberValue(instance.y),
+      width: numberValue(instance.width),
+      height: numberValue(instance.height),
+      power: summary.peak,
+      density,
+      color: safeColor(instance.color || module.color),
+      domains: moduleDomains(module).map((domain) => domain.name).join(" / "),
+      dates: (effectiveDates || []).join(" / "),
+    })),
+    filename: `${powerMapBaseName(model)}.xlsx`,
+  };
+  const response = await fetch("/api/power-map", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    let detail = `导出失败 (${response.status})`;
+    try {
+      const body = await response.json();
+      detail = body.detail || detail;
+    } catch {
+      // Keep the status-based message when the server returns no JSON.
+    }
+    throw new Error(detail);
+  }
+  const blob = await response.blob();
+  triggerDownload(blob, `${powerMapBaseName(model)}.xlsx`);
+}
+
+function powerMapDialog() {
+  const chip = state.activeChip;
+  if (!chip) {
+    toast("请先选择 Chip。", "error");
+    return;
+  }
+  const model = buildPowerMapModel(chip);
+  const body = `
+    <div class="form-grid" style="grid-template-columns:1fr">
+      <label class="toggle-line"><input id="powerMapPng" type="checkbox" checked /> PNG 热力图（1920 px，含实例标注）</label>
+      <label class="toggle-line"><input id="powerMapXlsx" type="checkbox" checked /> Excel 数据（Power Map 网格 + Modules 明细）</label>
+      <label class="field"><span>Excel 网格精度</span>
+        <select id="powerMapGrid">
+          <option value="50">50 × 50</option>
+          <option value="100" selected>100 × 100</option>
+          <option value="200">200 × 200</option>
+        </select>
+      </label>
+      <label class="toggle-line"><input id="powerMapLabels" type="checkbox" checked /> PNG 显示名称 / 尺寸 / 坐标 / 功耗</label>
+    </div>
+    <p class="dialog-help" style="margin-top:8px">导出内容取自当前筛选：${escapeHtml(model.filterLabels.pvt)} · ${escapeHtml(model.filterLabels.scenario)} · ${escapeHtml(model.filterLabels.domain)} · 日期 ${escapeHtml(model.filterLabels.date)}。Power Map 与「导出 Excel」的功耗明细是两份独立文件。</p>`;
+  openDialog({
+    eyebrow: "EXPORT POWER MAP",
+    title: `${chip.name} · Power Map`,
+    body,
+    actions: [
+      { label: "取消", kind: "ghost", onClick: (close) => close() },
+      {
+        label: "导出",
+        kind: "primary",
+        onClick: async (close, button) => {
+          const png = $("#powerMapPng")?.checked;
+          const xlsx = $("#powerMapXlsx")?.checked;
+          const labels = $("#powerMapLabels")?.checked;
+          const gridSize = numberValue($("#powerMapGrid")?.value, 100);
+          if (!png && !xlsx) {
+            toast("请至少选择一种导出内容。", "error");
+            return;
+          }
+          const originalText = button.textContent;
+          button.disabled = true;
+          button.textContent = "导出中…";
+          try {
+            if (png) await exportPowerMapPng(model, labels);
+            if (xlsx) await exportPowerMapExcel(model, gridSize);
+            close();
+            toast("Power Map 已导出。", "success");
+          } catch (error) {
+            toast(`Power Map 导出失败：${errorText(error)}`, "error");
+          } finally {
+            button.disabled = false;
+            button.textContent = originalText;
+          }
+        },
+      },
+    ],
+  });
 }
 
 function statusChipHtml(chip) {
@@ -2167,6 +2532,12 @@ function bindStaticEvents() {
     state.powerFloorplanHeat = event.target.checked;
     renderPowerPage();
   });
+  $("#powerAnnotateAll").addEventListener("change", (event) => {
+    state.powerAnnotateAll = event.target.checked;
+    saveStoredFlag(POWER_ANNOTATE_ALL_KEY, state.powerAnnotateAll);
+    renderPowerPage();
+  });
+  $("#powerMapBtn").addEventListener("click", powerMapDialog);
   $("#powerCustomFilters").addEventListener("change", (event) => {
     const input = event.target.closest("[data-power-key]");
     if (!input) return;
@@ -4520,6 +4891,7 @@ function displayFieldValue(field, instance, module, summary = null) {
   if (field === "instanceName") return instance.name || "";
   if (field === "moduleName") return module.name || "";
   if (field === "dimensions") return `${fmtLength(instance.width)} × ${fmtLength(instance.height)}`;
+  if (field === "coordinates") return `${fmtCoord(instance.x)}, ${fmtCoord(instance.y)} µm`;
   if (field === "area") return fmtArea(numberValue(instance.width) * numberValue(instance.height));
   if (field === "power") return summary ? fmtPower(summary.peak) : "—";
   if (field === "density") {
@@ -4543,7 +4915,7 @@ function selectedDisplayFieldKeys(fields) {
 
 function annotationGroupForField(field) {
   if (field === "instanceName" || field === "moduleName") return "name";
-  if (field === "dimensions" || field === "area") return "size";
+  if (field === "dimensions" || field === "area" || field === "coordinates") return "size";
   if (field === "power" || field === "density") return "power";
   if (field === "pvt" || field === "scenario" || field === "effectiveDate") return "meta";
   if (field.startsWith("custom:")) return "custom";

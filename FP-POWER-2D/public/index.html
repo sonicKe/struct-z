@@ -233,6 +233,7 @@
                 <button class="segment active" data-power-mode="single" type="button">单项目</button>
                 <button class="segment" data-power-mode="compare" type="button">多项目对比</button>
               </div>
+              <button id="powerMapBtn" class="btn" type="button" title="导出 PNG 热力图与 Power Map Excel（独立于功耗明细）">导出 Power Map</button>
               <button id="powerExportBtn" class="btn btn-primary" type="button">导出 Excel</button>
             </div>
           </section>
@@ -289,6 +290,7 @@
                     </select>
                   </label>
                   <label class="toggle-line"><input id="powerFloorplanHeat" type="checkbox" checked /> 热力着色</label>
+                  <label class="toggle-line" title="每个实例都标注尺寸与坐标；关闭后同一模块只在代表实例上标注"><input id="powerAnnotateAll" type="checkbox" checked /> 逐实例标注</label>
                   <details class="display-fields-menu">
                     <summary class="btn btn-small">显示字段</summary>
                     <div id="powerDisplayFields" class="display-field-popover"></div>

@@ -1131,6 +1131,180 @@ def import_chips(
     return created
 
 
+_BUNDLE_LOCAL_KEYS = ("id", "projectId", "createdAt", "updatedAt", "owner", "shared", "editable")
+# Ids are local to one database, so they must not influence content equality:
+# a re-imported bundle carries the source ids while the stored copy carries the
+# freshly generated ones.
+_SIGNATURE_DROP = {*_BUNDLE_LOCAL_KEYS, "id", "moduleId", "domainId"}
+
+
+def _signature_projection(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _signature_projection(item)
+            for key, item in value.items()
+            if key not in _SIGNATURE_DROP
+        }
+    if isinstance(value, list):
+        return [_signature_projection(item) for item in value]
+    return value
+
+
+def _module_signature(payload: dict[str, Any]) -> str:
+    """Stable fingerprint of a module's editable content, used to avoid duplicates."""
+    return json.dumps(_signature_projection(payload), sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _remap_module_snapshot(snapshot: Any, id_map: dict[str, str]) -> Any:
+    """Remap a module snapshot: its own id plus every nested reference."""
+    if not isinstance(snapshot, dict):
+        return snapshot
+    mapped = _remap_module_references(snapshot, id_map)
+    current = mapped.get("id")
+    if isinstance(current, str) and current in id_map:
+        mapped = {**mapped, "id": id_map[current]}
+    return mapped
+
+
+def _remap_module_references(value: Any, id_map: dict[str, str], depth: int = 0) -> Any:
+    """Rewrite ``moduleId`` references and embedded module snapshot ids."""
+    if depth > 48 or not id_map:
+        return value
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "moduleId" and isinstance(item, str) and item in id_map:
+                result[key] = id_map[item]
+                continue
+            if key == "module" and isinstance(item, dict):
+                result[key] = _remap_module_snapshot(item, id_map)
+                continue
+            result[key] = _remap_module_references(item, id_map, depth + 1)
+        return result
+    if isinstance(value, list):
+        return [_remap_module_references(item, id_map, depth + 1) for item in value]
+    return value
+
+
+def _import_bundle_modules(
+    user_id: str,
+    raw_modules: list[dict[str, Any]],
+    project_id: str | None,
+    id_map: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Create (or reuse) the modules a chip bundle references; return them by new id."""
+    with closing(connect()) as conn, conn:
+        target_project = _project_id_for_write(conn, user_id, project_id)
+        rows = conn.execute(
+            "SELECT id, payload FROM modules WHERE owner_id = ? AND project_id = ?",
+            (user_id, target_project),
+        ).fetchall()
+    by_signature: dict[str, str] = {}
+    for row in rows:
+        by_signature.setdefault(_module_signature(_load_json(row["payload"])), row["id"])
+
+    modules_by_id: dict[str, dict[str, Any]] = {}
+    pending: list[tuple[str, ModuleContent, str]] = []
+    for raw in raw_modules:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            content = ModuleContent.model_validate(raw)
+        except Exception:
+            continue
+        old_id = str(raw.get("id") or "").strip()
+        # Compare fingerprints after the same domain-voltage normalization the
+        # store applies on write, otherwise re-imports see a phantom difference.
+        with closing(connect()) as conn:
+            _apply_configured_domain_voltages(conn, user_id, content)
+        signature = _module_signature(content.model_dump(mode="json"))
+        existing_id = by_signature.get(signature)
+        if existing_id:
+            if old_id:
+                id_map[old_id] = existing_id
+            reused = get_module(existing_id, user_id)
+            if reused is not None:
+                modules_by_id[existing_id] = reused
+            continue
+        pending.append((old_id, content, signature))
+
+    remaining = pending
+    while remaining:
+        progressed = False
+        next_round: list[tuple[str, ModuleContent, str]] = []
+        for old_id, content, signature in remaining:
+            refs = [
+                child.moduleId
+                for child in (content.composition.instances if content.composition else [])
+                if child.moduleId
+            ]
+            unresolved = [ref for ref in refs if ref not in id_map]
+            if unresolved and len(remaining) > 1:
+                next_round.append((old_id, content, signature))
+                continue
+            if content.composition:
+                for child in content.composition.instances:
+                    if child.moduleId in id_map:
+                        child.moduleId = id_map[child.moduleId]
+                    if isinstance(child.module, dict):
+                        child.module = _remap_module_snapshot(child.module, id_map)
+            with closing(connect()) as conn, conn:
+                content.name = _unique_module_copy_name(conn, target_project, content.name)
+            created = create_module(user_id, content, target_project, enforce_unique_name=False)
+            modules_by_id[created["id"]] = created
+            by_signature[signature] = created["id"]
+            if old_id:
+                id_map[old_id] = created["id"]
+            progressed = True
+        if not progressed:
+            break
+        remaining = next_round
+    return modules_by_id
+
+
+def import_chip_bundle(
+    user_id: str,
+    chips: list[dict[str, Any]],
+    modules: list[dict[str, Any]] | None = None,
+    project_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Import chips together with the modules they reference.
+
+    Missing modules are created in the target project (leaf first) and every chip
+    instance is re-pointed at the new module id, so editing the module still
+    propagates into the chip. Identical modules are reused, which keeps repeated
+    imports of the same bundle free of duplicates.
+    """
+    id_map: dict[str, str] = {}
+    modules_by_id: dict[str, dict[str, Any]] = {}
+    if modules:
+        modules_by_id = _import_bundle_modules(user_id, modules, project_id, id_map)
+
+    created: list[dict[str, Any]] = []
+    for raw in chips:
+        if not isinstance(raw, dict):
+            continue
+        chip = _remap_module_references(deepcopy(raw), id_map)
+        for instance in chip.get("instances") or []:
+            if not isinstance(instance, dict):
+                continue
+            module_id = instance.get("moduleId")
+            linked = modules_by_id.get(module_id) if isinstance(module_id, str) else None
+            if linked is not None:
+                instance["module"] = deepcopy(linked)
+        try:
+            content = ChipContent.model_validate(chip)
+        except Exception:
+            continue
+        content.name = content.name[:160] or "Imported chip"
+        for instance in content.instances:
+            instance.id = new_id("inst")
+        with closing(connect()) as conn, conn:
+            target_project = _project_id_for_write(conn, user_id, project_id)
+        created.append(create_chip(user_id, content, target_project))
+    return created
+
+
 def list_property_keys(user_id: str) -> list[dict[str, Any]]:
     with closing(connect()) as conn:
         rows = conn.execute(

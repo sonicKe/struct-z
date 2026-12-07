@@ -1,6 +1,6 @@
-# Silicon Desk / STRUCT.Z + FP-POWER 2D V2.3.0
+# Silicon Desk / STRUCT.Z + FP-POWER 2D V2.4.0
 
-> V2.3.0：FP-POWER 2D 新增「Power Map」导出（PNG 热力图 + 网格 Excel），功耗展示与 Excel 报告补充每个实例的 X / Y 尺寸和坐标，并新增「逐实例标注」开关；FP-POWER 2D 实现版本升至 2.1.0。上一基线 V2.2.0 新增堆叠力场与 Z=0 以下仰视。
+> V2.4.0：FP-POWER 2D 修复 Chip 导入后模块无法编辑功耗、不能联动的问题——Chip 导出现在会打包它引用的全部模块，导入时在目标项目重建或复用模块并把实例重新挂接；旧版只含 Chip 的文件也可用实例面板的「存入模块库」补上链接。FP-POWER 2D 实现版本升至 2.2.0。上一基线 V2.3.0 为功耗展示新增 Power Map 导出（PNG 热力图 + 网格 Excel）。
 
 Silicon Desk 是一个“芯片开发的小工具”工作台。主页当前提供 4 个入口：3D 堆叠、Floorplan、功耗和性能。其中 3D 堆叠（STRUCT.Z）和 Floorplan（FP-POWER 2D）已经可用；功耗和性能模块仍标注为开发中。
 
@@ -19,7 +19,7 @@ FP-POWER 2D 作为 Silicon Desk 的第二个工具，与 STRUCT.Z 一起发布�
 - 三个页签：**配置**、**Floorplan**、**功耗展示**。
 - 模块配置包含 X / Y 尺寸、颜色、电源域、PVT、Scenario、电流、功耗、日期、注释和可扩展 KEY-VALUE。
 - Floorplan 支持新增模块实例、坐标输入、鼠标拖动、网格吸附、碰撞回弹、多选、组合大模块和整个 Chip 复用。
-- 模块与 Chip 按项目隔离，自动保存；支持 JSON 导入导出、共享库和作者权限保护。
+- 模块与 Chip 按项目隔离，自动保存；支持 JSON 导入导出、共享库和作者权限保护。**Chip 导出现在会打包它引用的全部模块（含组合模块内嵌套的子模块）**，导入后模块直接进入当前项目，可以照常编辑功耗并与 Chip 联动；旧版只含 Chip 的文件可用实例面板的「存入模块库」补链接。
 - 功耗展示支持 PVT / Scenario / 电源域 / 日期筛选、同名模块合并、跨项目与跨日期比较、图表和 Excel 导出。
 - 实例标注分布在模块内部四边，支持字段选择、字号、颜色、长文本省略和悬停详情。
 - 完整说明见 [`FP-POWER-2D/README.md`](FP-POWER-2D/README.md)，最新需求汇总见 [`FP-POWER-2D/docs/REQUIREMENTS-FP-POWER-2D.md`](FP-POWER-2D/docs/REQUIREMENTS-FP-POWER-2D.md)。
@@ -70,7 +70,7 @@ FP-POWER 2D 作为 Silicon Desk 的第二个工具，与 STRUCT.Z 一起发布�
 
 ### 发布方式
 
-V2.3.0 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含联合主页、统一账号和 FP-POWER 2D。
+V2.4.0 仅发布源码，不提供新的独立 EXE。旧版 EXE 不包含联合主页、统一账号和 FP-POWER 2D。
 
 ### 源码运行
 

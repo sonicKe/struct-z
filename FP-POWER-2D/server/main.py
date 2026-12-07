@@ -72,6 +72,7 @@ from .store import (
     get_base_config,
     get_module,
     get_project,
+    import_chip_bundle,
     import_chips,
     import_modules,
     init_store,
@@ -503,7 +504,7 @@ def api_import_chips(
     user: AuthUser = Depends(require_user),
 ) -> list[dict[str, Any]]:
     try:
-        return import_chips(user.id, payload.chips, projectId)
+        return import_chip_bundle(user.id, payload.chips, payload.modules, projectId)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 

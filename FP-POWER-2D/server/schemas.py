@@ -292,6 +292,7 @@ class ModuleImportRequest(BaseModel):
 
 class ChipImportRequest(BaseModel):
     chips: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+    modules: list[dict[str, Any]] = Field(default_factory=list, max_length=2000)
 
 
 class LoginRequest(BaseModel):

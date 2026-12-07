@@ -1,4 +1,4 @@
-Silicon Desk / STRUCT.Z + FP-POWER 2D V2.2.0
+Silicon Desk / STRUCT.Z + FP-POWER 2D V2.4.0
 ========================================
 
 一个“芯片开发的小工具”本地工作台。

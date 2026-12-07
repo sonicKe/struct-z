@@ -5201,9 +5201,11 @@ function renderInstanceInspector(selected) {
     const module = instance.module || {};
     const summary = moduleSummary(module);
     const disabled = chip.editable ? "" : "disabled";
+    const libraryModule = state.modules.find((entry) => entry.id === instance.moduleId);
+    const orphanModule = Boolean(instance.module && !libraryModule);
     container.innerHTML = `
       <div class="inspector-actions">
-        ${chip.editable ? `<button class="btn btn-small" data-inspector-action="sync" type="button">同步模块</button><button class="btn btn-small" data-inspector-action="compose" type="button">存为大模块</button><button class="btn btn-small btn-danger-ghost" data-inspector-action="delete" type="button">删除</button>` : ""}
+        ${chip.editable ? `<button class="btn btn-small" data-inspector-action="sync" type="button">同步模块</button>${orphanModule ? '<button class="btn btn-small" data-inspector-action="adopt" type="button" title="把这个实例的来源模块快照写入模块库，之后就能编辑功耗并自动同步">存入模块库</button>' : ""}<button class="btn btn-small" data-inspector-action="compose" type="button">存为大模块</button><button class="btn btn-small btn-danger-ghost" data-inspector-action="delete" type="button">删除</button>` : ""}
       </div>
       <div class="inspector-card">
         <div class="inspector-card-head">
@@ -5221,7 +5223,7 @@ function renderInstanceInspector(selected) {
             <div class="inspector-info"><span>峰值</span><strong>${summary.peak ? fmtPower(summary.peak) : "—"}</strong></div>
           </div>
           <div class="field"><span>实例颜色</span>${colorControlHtml({ value: instance.color || module.color, disabled, pickerAttributes: 'id="instColorPicker"', textAttributes: 'id="instColor"' })}</div>
-          <div class="inspector-info"><span>来源模块</span><strong title="${escapeHtml(module.name || "")}">${escapeHtml(module.name || "缺失")}</strong></div>
+          <div class="inspector-info"><span>来源模块</span><strong title="${escapeHtml(module.name || "")}">${escapeHtml(module.name || "缺失")}</strong>${orphanModule ? ' <span class="badge amber">未入库</span>' : ""}</div>
           <div class="inspector-info"><span>电源域</span><strong>${moduleDomains(module).length}</strong></div>
           <div class="domain-tags">${moduleDomains(module).map((domain) => `<span class="domain-tag">${escapeHtml(domain.name)}</span>`).join("") || "—"}</div>
           ${module.kind === "composite" ? `<div class="readonly-note">组合模块包含 ${moduleChildren(module).length} 个子实例快照。</div>` : ""}
@@ -5340,8 +5342,51 @@ function renderLayerList() {
   });
 }
 
+async function adoptInstanceModule() {
+  const selected = selectedInstances();
+  if (selected.length !== 1 || !state.activeChip?.editable) return;
+  const instance = selected[0];
+  const snapshot = instance.module;
+  if (!snapshot || typeof snapshot !== "object") {
+    toast("该实例没有模块快照，无法存入模块库。", "error");
+    return;
+  }
+  const body = {
+    name: snapshot.name || instance.name || "Imported module",
+    description: snapshot.description || "",
+    kind: snapshot.kind === "composite" ? "composite" : "leaf",
+    width: numberValue(snapshot.width, instance.width),
+    height: numberValue(snapshot.height, instance.height),
+    color: safeColor(snapshot.color || instance.color),
+    domains: Array.isArray(snapshot.domains) ? snapshot.domains : [],
+    conditions: Array.isArray(snapshot.conditions) ? snapshot.conditions : [],
+    composition: snapshot.composition && typeof snapshot.composition === "object" ? snapshot.composition : null,
+  };
+  try {
+    const created = await api(`/api/modules${projectScopedQuery()}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    await refreshModules();
+    instance.moduleId = created.id;
+    instance.module = clone(created);
+    instance.width = numberValue(created.width, instance.width);
+    instance.height = numberValue(created.height, instance.height);
+    markChipDirty();
+    await saveChipNow();
+    renderChipStage();
+    renderLayerList();
+    renderChipSelectionUI();
+    renderModuleList();
+    toast(`“${created.name}”已存入模块库，可在左侧编辑功耗，改动会同步回这个 Chip。`, "success");
+  } catch (error) {
+    toast(`存入模块库失败：${errorText(error)}`, "error");
+  }
+}
+
 function handleInspectorAction(action) {
   if (action === "compose") return saveSelectionAsModuleDialog();
+  if (action === "adopt") return adoptInstanceModule();
   if (action === "clear") return setSelection([]);
   if (action === "delete") return deleteSelectedInstances();
   if (action === "sync") return syncSelectedInstanceModule();
@@ -5478,6 +5523,30 @@ async function toggleActiveChipShare() {
   }
 }
 
+function chipReferencedModules(chip) {
+  const collected = new Map();
+  const visit = (module) => {
+    if (!module || typeof module !== "object") return;
+    const key = typeof module.id === "string" && module.id ? module.id : `name:${module.name || ""}`;
+    if (collected.has(key)) return;
+    collected.set(key, module);
+    for (const child of module.composition?.instances || []) visit(child.module);
+  };
+  for (const instance of chip?.instances || []) {
+    const module = instance?.module && typeof instance.module === "object"
+      ? instance.module
+      : state.modules.find((entry) => entry.id === instance?.moduleId);
+    visit(module);
+  }
+  return Array.from(collected.values());
+}
+
+function bundleModulePayload(module) {
+  const copy = clone(module);
+  for (const key of ["owner", "shared", "editable", "createdAt", "updatedAt", "projectId"]) delete copy[key];
+  return copy;
+}
+
 function exportActiveChip() {
   const chip = state.activeChip;
   if (!chip) return;
@@ -5488,12 +5557,18 @@ function exportActiveChip() {
   delete copy.createdAt;
   delete copy.updatedAt;
   delete copy.id;
+  for (const instance of copy.instances || []) {
+    if (!instance.moduleId && instance.module?.id) instance.moduleId = instance.module.id;
+  }
+  const modules = chipReferencedModules(chip).map(bundleModulePayload);
   downloadJson(`${safeFilename(chip.name)}.chip.json`, {
-    format: "fp-power-2d/chip",
-    version: 1,
+    format: "fp-power-2d/chip-bundle",
+    version: 2,
     exportedAt: new Date().toISOString(),
     chip: copy,
+    modules,
   });
+  toast(`已导出 Chip“${chip.name}”和它引用的 ${modules.length} 个模块。`, "success");
 }
 
 async function duplicateActiveChip() {
@@ -5666,16 +5741,22 @@ async function importChipFile(event) {
     if (state.chipDirty) await saveChipNow();
     const raw = JSON.parse(await file.text());
     const chips = Array.isArray(raw) ? raw : (raw.chips || (raw.chip ? [raw.chip] : []));
+    const modules = !Array.isArray(raw) && Array.isArray(raw.modules) ? raw.modules : [];
     if (!Array.isArray(chips) || !chips.length) throw new Error("JSON 中没有可导入的 Chip");
     const created = await api(`/api/chips/import${projectScopedQuery()}`, {
       method: "POST",
-      body: JSON.stringify({ chips }),
+      body: JSON.stringify({ chips, modules }),
     });
     if (!created.length) throw new Error("没有 Chip 通过校验，请检查 JSON 格式");
-    await refreshChips();
+    await Promise.all([refreshChips(), refreshModules()]);
     setActiveChipData(created[0]);
     await goToPage("workbench", { force: true });
-    toast(`已导入 ${created.length} 个 Chip。`, "success");
+    toast(
+      modules.length
+        ? `已导入 ${created.length} 个 Chip 和 ${modules.length} 个模块，可直接编辑模块功耗。`
+        : `已导入 ${created.length} 个 Chip。若来源模块不在模块库，请在实例面板点「存入模块库」。`,
+      "success",
+    );
   } catch (error) {
     toast(`导入失败：${errorText(error)}`, "error");
   }

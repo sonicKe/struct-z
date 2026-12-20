@@ -216,3 +216,213 @@ def test_composite_children_are_remapped(client: TestClient) -> None:
     assert child["moduleId"] == target_modules["Bundle leaf"]
     assert child["moduleId"] != leaf["id"]
     assert child["module"]["id"] == child["moduleId"]
+
+
+def test_chip_instance_orientation_and_scenario_persist(client: TestClient) -> None:
+    project_id = new_project(client, "Orientation persist")
+    module = create_module(client, project_id, module_body("Orientation CPU"))
+    body = chip_body("Orientation chip", module)
+    body["instances"][0].update(
+        {
+            "rotation": 90,
+            "mirrorX": True,
+            "mirrorY": False,
+            "scenario": "IDLE",
+            "width": 2000,
+            "height": 3000,
+        }
+    )
+    created = create_chip(client, project_id, body)
+    instance = created["instances"][0]
+    assert instance["rotation"] == 90
+    assert instance["mirrorX"] is True
+    assert instance["mirrorY"] is False
+    assert instance["scenario"] == "IDLE"
+    assert instance["width"] == 2000
+    assert instance["height"] == 3000
+
+    reloaded = client.get(f"/api/chips/{created['id']}").json()
+    assert reloaded["instances"][0]["rotation"] == 90
+    assert reloaded["instances"][0]["mirrorX"] is True
+    assert reloaded["instances"][0]["scenario"] == "IDLE"
+
+
+def test_rotated_instance_footprint_swaps_when_module_resizes(client: TestClient) -> None:
+    project_id = new_project(client, "Orientation propagation")
+    module = create_module(client, project_id, module_body("Orientation leaf"))
+    body = chip_body("Orientation resize chip", module)
+    body["instances"][0].update(
+        {
+            "rotation": 90,
+            "mirrorY": True,
+            "scenario": "WRITE",
+            "width": 2000,
+            "height": 3000,
+        }
+    )
+    chip = create_chip(client, project_id, body)
+
+    updated_body = module_body("Orientation leaf", width=4000.0)
+    updated_body["height"] = 1000.0
+    updated = client.put(f"/api/modules/{module['id']}", json=updated_body)
+    assert updated.status_code == 200, updated.text
+
+    reloaded = client.get(f"/api/chips/{chip['id']}").json()
+    instance = reloaded["instances"][0]
+    assert instance["width"] == 1000.0
+    assert instance["height"] == 4000.0
+    assert instance["rotation"] == 90
+    assert instance["mirrorY"] is True
+    assert instance["scenario"] == "WRITE"
+    assert instance["module"]["width"] == 4000.0
+    assert instance["module"]["height"] == 1000.0
+
+
+def test_rotated_composite_child_propagates_through_rotated_chip_instance(client: TestClient) -> None:
+    project_id = new_project(client, "Orientation composite")
+    leaf = create_module(client, project_id, module_body("Orientation composite leaf"))
+    composite_body = {
+        "name": "Orientation composite",
+        "description": "",
+        "kind": "composite",
+        "width": 2000,
+        "height": 3000,
+        "color": "#4F7CFF",
+        "domains": [],
+        "conditions": [],
+        "composition": {
+            "sourceChipName": "seed",
+            "instances": [
+                {
+                    "id": "ci-1",
+                    "name": "Orientation composite leaf_0",
+                    "moduleId": leaf["id"],
+                    "x": 0,
+                    "y": 0,
+                    "width": 2000,
+                    "height": 3000,
+                    "color": leaf["color"],
+                    "rotation": 90,
+                    "mirrorX": True,
+                    "mirrorY": False,
+                    "scenario": "READ",
+                    "module": leaf,
+                }
+            ],
+        },
+    }
+    composite = create_module(client, project_id, composite_body)
+    saved_composite = client.get(f"/api/modules/{composite['id']}").json()
+    saved_child = saved_composite["composition"]["instances"][0]
+    assert saved_child["rotation"] == 90
+    assert saved_child["mirrorX"] is True
+    assert saved_child["scenario"] == "READ"
+
+    chip_body_data = chip_body("Orientation composite chip", composite)
+    chip_body_data["instances"][0].update(
+        {
+            "rotation": 90,
+            "mirrorX": False,
+            "mirrorY": True,
+            "scenario": "IDLE",
+            "width": 3000,
+            "height": 2000,
+        }
+    )
+    chip = create_chip(client, project_id, chip_body_data)
+
+    updated_leaf = module_body("Orientation composite leaf", width=4000.0)
+    updated_leaf["height"] = 1000.0
+    response = client.put(f"/api/modules/{leaf['id']}", json=updated_leaf)
+    assert response.status_code == 200, response.text
+
+    reloaded_composite = client.get(f"/api/modules/{composite['id']}").json()
+    child = reloaded_composite["composition"]["instances"][0]
+    assert child["width"] == 1000.0
+    assert child["height"] == 4000.0
+    assert child["rotation"] == 90
+    assert child["mirrorX"] is True
+    assert child["scenario"] == "READ"
+    assert reloaded_composite["width"] == 2000.0
+    assert reloaded_composite["height"] == 4000.0
+
+    reloaded_chip = client.get(f"/api/chips/{chip['id']}").json()
+    instance = reloaded_chip["instances"][0]
+    assert instance["width"] == 4000.0
+    assert instance["height"] == 2000.0
+    assert instance["rotation"] == 90
+    assert instance["mirrorY"] is True
+    assert instance["scenario"] == "IDLE"
+
+
+def test_chip_scenario_profiles_persist_and_remap(client: TestClient) -> None:
+    project_id = new_project(client, "Scenario profiles")
+    module = create_module(client, project_id, module_body("Profile CPU"))
+    chip_data = chip_body("Profile chip", module)
+    second_instance = dict(chip_data["instances"][0])
+    second_instance.update({"id": "inst-seed-2", "name": "Profile CPU_1", "x": 4000})
+    chip_data["instances"].append(second_instance)
+    chip_data["scenarioProfiles"] = [
+        {
+            "id": "scn-video",
+            "name": "视频播放",
+            "description": "two instances",
+            "assignments": {"inst-seed": "READ", "inst-seed-2": "IDLE"},
+            "createdAt": "2026-12-20T00:00:00+00:00",
+            "updatedAt": "2026-12-20T00:00:00+00:00",
+        },
+        {
+            "id": "scn-idle",
+            "name": "待机",
+            "description": "",
+            "assignments": {"inst-seed-2": "READ"},
+            "createdAt": "2026-12-20T00:00:00+00:00",
+            "updatedAt": "2026-12-20T00:00:00+00:00",
+        },
+    ]
+    chip_data["activeScenarioProfileId"] = "scn-video"
+    chip = create_chip(client, project_id, chip_data)
+    assert chip["activeScenarioProfileId"] == "scn-video"
+    assert [profile["name"] for profile in chip["scenarioProfiles"]] == ["视频播放", "待机"]
+    assert chip["scenarioProfiles"][0]["assignments"] == {"inst-seed": "READ", "inst-seed-2": "IDLE"}
+
+    chip["activeScenarioProfileId"] = "scn-idle"
+    chip["scenarioProfiles"][1]["assignments"] = {"inst-seed": "READ", "inst-seed-2": "IDLE"}
+    updated = client.put(f"/api/chips/{chip['id']}", json=chip)
+    assert updated.status_code == 200, updated.text
+    reloaded = client.get(f"/api/chips/{chip['id']}").json()
+    assert reloaded["activeScenarioProfileId"] == "scn-idle"
+    assert reloaded["scenarioProfiles"][1]["assignments"] == {"inst-seed": "READ", "inst-seed-2": "IDLE"}
+
+    def assignments_by_instance_name(payload: dict, profile_index: int) -> dict[str, str]:
+        names = {instance["id"]: instance["name"] for instance in payload["instances"]}
+        return {
+            names[instance_id]: scenario
+            for instance_id, scenario in payload["scenarioProfiles"][profile_index]["assignments"].items()
+        }
+
+    duplicated = client.post(f"/api/chips/{reloaded['id']}/duplicate?projectId={project_id}").json()
+    duplicated_ids = {instance["id"] for instance in duplicated["instances"]}
+    assert set(duplicated["scenarioProfiles"][0]["assignments"]).issubset(duplicated_ids)
+    assert assignments_by_instance_name(duplicated, 0) == {"Profile CPU_0": "READ", "Profile CPU_1": "IDLE"}
+    assert assignments_by_instance_name(duplicated, 1) == {"Profile CPU_0": "READ", "Profile CPU_1": "IDLE"}
+
+    target_project = new_project(client, "Scenario profiles import")
+    imported = client.post(
+        f"/api/chips/import?projectId={target_project}",
+        json={"chips": [reloaded], "modules": [module]},
+    ).json()[0]
+    imported_ids = {instance["id"] for instance in imported["instances"]}
+    assert set(imported["scenarioProfiles"][0]["assignments"]).issubset(imported_ids)
+    assert assignments_by_instance_name(imported, 0) == {"Profile CPU_0": "READ", "Profile CPU_1": "IDLE"}
+
+    copied_project = client.post(
+        f"/api/projects/{project_id}/copy",
+        json={"name": "Scenario profiles copied", "description": ""},
+    ).json()
+    copied_chips = client.get(f"/api/chips?projectId={copied_project['id']}").json()
+    copied_chip = next(entry for entry in copied_chips if entry["name"] == "Profile chip")
+    copied_ids = {instance["id"] for instance in copied_chip["instances"]}
+    assert set(copied_chip["scenarioProfiles"][0]["assignments"]).issubset(copied_ids)
+    assert assignments_by_instance_name(copied_chip, 0) == {"Profile CPU_0": "READ", "Profile CPU_1": "IDLE"}
+    assert copied_chip["activeScenarioProfileId"] == "scn-idle"

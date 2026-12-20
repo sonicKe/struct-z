@@ -588,7 +588,7 @@ function scaleStackBoundsZ(bounds, zScale) {
 export function getStackDisplay(snapshot, options = {}) {
   const requestedScale = Number(options.zScale);
   const zScale = Number.isFinite(requestedScale) && requestedScale > 0 ? requestedScale : 1;
-  const stack = computeStack(snapshot);
+  const stack = options.stack || computeStack(snapshot);
   const renderItems = stack.metrics.map((metric) => {
     if (!metric.valid) return { metric, boxes: [], bounds: null };
     const boxes = stackItemBoxes(metric).map((box) => (

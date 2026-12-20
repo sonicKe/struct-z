@@ -534,14 +534,25 @@ def copy_project(
 
         for row in source_chips:
             payload = _load_json(row["payload"])
+            original_instance_ids = [
+                str(instance.get("id") or "")
+                for instance in payload.get("instances", [])
+                if isinstance(instance, dict)
+            ]
             payload = _remap_project_identifiers(payload, module_ids, chip_ids)
             payload["id"] = chip_ids[row["id"]]
             payload["projectId"] = new_project_id
             payload["createdAt"] = now
             payload["updatedAt"] = now
-            for instance in payload.get("instances", []):
+            instance_id_map: dict[str, str] = {}
+            for index, instance in enumerate(payload.get("instances", [])):
                 if isinstance(instance, dict):
-                    instance["id"] = new_id("inst")
+                    previous_id = original_instance_ids[index] if index < len(original_instance_ids) else ""
+                    next_id = new_id("inst")
+                    instance["id"] = next_id
+                    if previous_id:
+                        instance_id_map[previous_id] = next_id
+            _remap_profile_assignments_payload(payload, instance_id_map)
             conn.execute(
                 """
                 INSERT INTO chips(id, owner_id, project_id, name, is_shared, created_at, updated_at, payload)
@@ -691,6 +702,48 @@ def _reference_follows_module_color(reference: dict[str, Any], old_snapshot: Any
     return not reference_color or bool(old_color and reference_color == old_color)
 
 
+def _reference_rotation(reference: dict[str, Any]) -> int:
+    try:
+        rotation = int(reference.get("rotation") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return rotation if rotation in (0, 90, 180, 270) else 0
+
+
+def _oriented_module_dimensions(
+    module: Any,
+    rotation: int,
+) -> tuple[float, float] | None:
+    if not isinstance(module, dict):
+        return None
+    try:
+        width = float(module.get("width"))
+        height = float(module.get("height"))
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    if rotation in (90, 270):
+        return height, width
+    return width, height
+
+
+def _sync_reference_dimensions(reference: dict[str, Any], module: Any) -> bool:
+    dimensions = _oriented_module_dimensions(module, _reference_rotation(reference))
+    if dimensions is None:
+        return False
+    changed = False
+    for field, value in zip(("width", "height"), dimensions):
+        try:
+            current = float(reference.get(field))
+        except (TypeError, ValueError):
+            current = 0.0
+        if current != value:
+            reference[field] = value
+            changed = True
+    return changed
+
+
 def _sync_module_reference(reference: dict[str, Any], updated_module: dict[str, Any]) -> bool:
     old_snapshot = reference.get("module")
     follows_color = _reference_follows_module_color(reference, old_snapshot)
@@ -699,19 +752,7 @@ def _sync_module_reference(reference: dict[str, Any], updated_module: dict[str, 
         for key in ("owner", "shared", "editable"):
             if key in old_snapshot and key not in new_snapshot:
                 new_snapshot[key] = deepcopy(old_snapshot[key])
-    changed = False
-    for field in ("width", "height"):
-        try:
-            value = float(updated_module.get(field))
-        except (TypeError, ValueError):
-            continue
-        try:
-            current = float(reference.get(field))
-        except (TypeError, ValueError):
-            current = 0.0
-        if current != value:
-            reference[field] = value
-            changed = True
+    changed = _sync_reference_dimensions(reference, updated_module)
     next_color = str(new_snapshot.get("color") or "").upper()
     if follows_color and str(reference.get("color") or "").upper() != next_color:
         reference["color"] = new_snapshot.get("color")
@@ -794,18 +835,8 @@ def _sync_module_tree(
         if not _sync_module_tree(snapshot, module_id, updated_module, depth + 1):
             continue
         changed = True
-        for field in ("width", "height"):
-            try:
-                value = float(snapshot.get(field))
-            except (TypeError, ValueError):
-                continue
-            try:
-                current = float(reference.get(field))
-            except (TypeError, ValueError):
-                current = 0.0
-            if current != value:
-                reference[field] = value
-                changed = True
+        if _sync_reference_dimensions(reference, snapshot):
+            changed = True
     if _expand_container_bounds(container):
         changed = True
     return changed
@@ -1104,8 +1135,7 @@ def duplicate_chip(
         payload = _load_json(row["payload"])
         content = ChipContent.model_validate(payload)
         content.name = f"{content.name} (copy)"
-        for instance in content.instances:
-            instance.id = new_id("inst")
+        _reassign_chip_instance_ids(content)
         target_project = project_id or (row["project_id"] if row["owner_id"] == user_id else None)
         target_project = _project_id_for_write(conn, user_id, target_project)
     return create_chip(user_id, content, target_project)
@@ -1123,12 +1153,45 @@ def import_chips(
         except Exception:
             continue
         content.name = content.name[:160] or "Imported chip"
-        for instance in content.instances:
-            instance.id = new_id("inst")
+        _reassign_chip_instance_ids(content)
         with closing(connect()) as conn, conn:
             target_project = _project_id_for_write(conn, user_id, project_id)
         created.append(create_chip(user_id, content, target_project))
     return created
+
+
+def _remap_profile_assignments_payload(payload: dict[str, Any], id_map: dict[str, str]) -> None:
+    if not isinstance(payload, dict) or not id_map:
+        return
+    profiles = payload.get("scenarioProfiles")
+    if not isinstance(profiles, list):
+        return
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        assignments = profile.get("assignments")
+        if not isinstance(assignments, dict):
+            continue
+        profile["assignments"] = {
+            id_map[old_id]: scenario
+            for old_id, raw_scenario in assignments.items()
+            if old_id in id_map and (scenario := str(raw_scenario or "").strip())
+        }
+
+
+def _reassign_chip_instance_ids(content: ChipContent) -> None:
+    id_map: dict[str, str] = {}
+    for instance in content.instances:
+        previous_id = instance.id
+        instance.id = new_id("inst")
+        if previous_id:
+            id_map[previous_id] = instance.id
+    for profile in content.scenarioProfiles:
+        profile.assignments = {
+            id_map[old_id]: scenario
+            for old_id, scenario in profile.assignments.items()
+            if old_id in id_map and scenario
+        }
 
 
 _BUNDLE_LOCAL_KEYS = ("id", "projectId", "createdAt", "updatedAt", "owner", "shared", "editable")
@@ -1297,8 +1360,7 @@ def import_chip_bundle(
         except Exception:
             continue
         content.name = content.name[:160] or "Imported chip"
-        for instance in content.instances:
-            instance.id = new_id("inst")
+        _reassign_chip_instance_ids(content)
         with closing(connect()) as conn, conn:
             target_project = _project_id_for_write(conn, user_id, project_id)
         created.append(create_chip(user_id, content, target_project))

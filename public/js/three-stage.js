@@ -17,6 +17,9 @@ const FORCE_DOWN_COLOR = 0x0875e1;
 const DRAG_START_DISTANCE = 4;
 const SHAPE_TYPES = new Set(['box', 'sphere', 'cylinder', 'wirebond']);
 const ORTHOGRAPHIC_VIEWS = new Set(['top', 'bottom', 'front', 'back', 'left', 'right']);
+const MERGE_BOX_THRESHOLD = 300;
+const MERGED_ANCHOR_EPSILON = 1e-3;
+const TEMP_CORNER = new THREE.Vector3();
 
 
 function makeLabel(text, color) {
@@ -111,6 +114,185 @@ function createBaseEdgeGeometry(shapeType, geometry, box) {
   const edgeGeometry = new THREE.EdgesGeometry(edgeSource, 24);
   edgeSource.dispose();
   return edgeGeometry;
+}
+
+
+function finiteKey(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+
+function wirePointKey(point) {
+  if (!point) return '';
+  return `${finiteKey(point.x)},${finiteKey(point.y)},${finiteKey(point.z)}`;
+}
+
+
+function boxLayoutSignature(box) {
+  const shapeType = normalizedShapeType(box.shapeType);
+  const wireKey = shapeType === 'wirebond'
+    ? [
+        finiteKey(box.wireDiameter),
+        finiteKey(box.wireRise),
+        wirePointKey(box.wireStart),
+        wirePointKey(box.wireEnd),
+      ].join(',')
+    : '';
+  return [
+    box.itemId || box.id || '',
+    box.dimensionId || '',
+    shapeType,
+    finiteKey(box.length),
+    finiteKey(box.width),
+    finiteKey(box.height),
+    box.color || '',
+    finiteKey(box.rotationZ),
+    box.mirrorX ? 1 : 0,
+    box.mirrorY ? 1 : 0,
+    wireKey,
+  ].join('|');
+}
+
+
+function boxMeshPosition(box, shapeType) {
+  const z = Number(box.z) || 0;
+  return {
+    x: Number(box.x) || 0,
+    y: Number(box.y) || 0,
+    z: shapeType === 'wirebond' ? z : z + (Number(box.height) || 0) / 2,
+  };
+}
+
+
+function expandBoxFromBounds(target, localBox, x, y, z, rotationRadians = 0) {
+  if (!localBox) return;
+  const cos = Math.cos(rotationRadians);
+  const sin = Math.sin(rotationRadians);
+  for (let ix = 0; ix < 2; ix += 1) {
+    const cx = ix === 0 ? localBox.min.x : localBox.max.x;
+    for (let iy = 0; iy < 2; iy += 1) {
+      const cy = iy === 0 ? localBox.min.y : localBox.max.y;
+      const px = x + cx * cos - cy * sin;
+      const py = y + cx * sin + cy * cos;
+      TEMP_CORNER.set(px, py, z + localBox.min.z);
+      target.expandByPoint(TEMP_CORNER);
+      TEMP_CORNER.set(px, py, z + localBox.max.z);
+      target.expandByPoint(TEMP_CORNER);
+    }
+  }
+}
+
+
+function copyAttributeArray(target, targetOffset, attribute, itemSize) {
+  const array = attribute.array;
+  if (!attribute.isInterleavedBufferAttribute && attribute.itemSize === itemSize) {
+    target.set(array, targetOffset);
+    return;
+  }
+  for (let index = 0; index < attribute.count; index += 1) {
+    const base = targetOffset + index * itemSize;
+    for (let component = 0; component < itemSize; component += 1) {
+      target[base + component] = attribute.getComponent(index, component);
+    }
+  }
+}
+
+
+function mergeGeometryParts(parts) {
+  if (!parts.length) return null;
+  let vertexCount = 0;
+  let indexCount = 0;
+  for (const part of parts) {
+    const position = part.geometry.getAttribute('position');
+    if (!position) continue;
+    vertexCount += position.count;
+    const index = part.geometry.getIndex();
+    indexCount += index ? index.count : position.count;
+  }
+  if (!vertexCount || !indexCount) return null;
+
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const colors = new Float32Array(vertexCount * 3);
+  const indices = vertexCount > 65535
+    ? new Uint32Array(indexCount)
+    : new Uint16Array(indexCount);
+  let vertexOffset = 0;
+  let indexOffset = 0;
+
+  for (const part of parts) {
+    const geometry = part.geometry;
+    const position = geometry.getAttribute('position');
+    if (!position) continue;
+    let normal = geometry.getAttribute('normal');
+    if (!normal) {
+      geometry.computeVertexNormals();
+      normal = geometry.getAttribute('normal');
+    }
+    copyAttributeArray(positions, vertexOffset * 3, position, 3);
+    if (normal) {
+      copyAttributeArray(normals, vertexOffset * 3, normal, 3);
+    } else {
+      for (let index = 0; index < position.count; index += 1) {
+        const offset = (vertexOffset + index) * 3;
+        normals[offset + 2] = 1;
+      }
+    }
+    const color = part.color;
+    for (let index = 0; index < position.count; index += 1) {
+      const offset = (vertexOffset + index) * 3;
+      colors[offset] = color.r;
+      colors[offset + 1] = color.g;
+      colors[offset + 2] = color.b;
+    }
+    const sourceIndex = geometry.getIndex();
+    if (sourceIndex) {
+      for (let index = 0; index < sourceIndex.count; index += 1) {
+        indices[indexOffset + index] = vertexOffset + sourceIndex.getX(index);
+      }
+      indexOffset += sourceIndex.count;
+    } else {
+      for (let index = 0; index < position.count; index += 1) {
+        indices[indexOffset + index] = vertexOffset + index;
+      }
+      indexOffset += position.count;
+    }
+    vertexOffset += position.count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+
+function mergeLineGeometries(geometries) {
+  if (!geometries.length) return null;
+  let vertexCount = 0;
+  for (const geometry of geometries) {
+    const position = geometry.getAttribute('position');
+    if (position) vertexCount += position.count;
+  }
+  if (!vertexCount) return null;
+  const positions = new Float32Array(vertexCount * 3);
+  let offset = 0;
+  for (const geometry of geometries) {
+    const position = geometry.getAttribute('position');
+    if (!position) continue;
+    copyAttributeArray(positions, offset * 3, position, 3);
+    offset += position.count;
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
 }
 
 
@@ -510,6 +692,13 @@ export class ThreeStage {
     this.drag = null;
     this.pointerDown = null;
     this.pendingPick = null;
+    this.layoutMode = null;
+    this.boxRecords = null;
+    this.mergedGroups = null;
+    this.needsRender = true;
+    this.animationFrame = null;
+    this.inTick = false;
+    this.orbitActive = false;
 
     this.scene = new THREE.Scene();
     this.renderer = new THREE.WebGLRenderer({
@@ -546,9 +735,19 @@ export class ThreeStage {
     this.controls.maxPolarAngle = Math.PI * 0.98;
     this.controls.target.set(0, 0, 1.4);
     this.controls.enabled = this.orbitEnabled;
+    this.controls.addEventListener('change', () => this.invalidate());
+    this.controls.addEventListener('start', () => {
+      this.orbitActive = true;
+      this.invalidate();
+    });
+    this.controls.addEventListener('end', () => {
+      this.orbitActive = false;
+      this.invalidate();
+    });
 
     this.scene.add(new THREE.HemisphereLight(0xfffcf4, 0x8c877b, 1.75));
     const key = new THREE.DirectionalLight(0xfff8eb, 2.9);
+    this.keyLight = key;
     key.position.set(8, -10, 18);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
@@ -619,7 +818,7 @@ export class ThreeStage {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.container);
     this.resize();
-    this.animate();
+    this.invalidate();
   }
 
 
@@ -635,17 +834,37 @@ export class ThreeStage {
     if (this.view !== 'perspective') {
       this.applyOrthoCamera();
     }
+    this.invalidate();
   }
 
 
-  animate() {
-    const loop = () => {
-      this.animationFrame = requestAnimationFrame(loop);
-      if (this.controls.enabled) this.controls.update();
+  invalidate() {
+    this.needsRender = true;
+    if (!this.inTick) this.scheduleRender();
+  }
+
+
+  scheduleRender() {
+    if (this.animationFrame !== null) return;
+    this.animationFrame = requestAnimationFrame(() => this.tick());
+  }
+
+
+  tick() {
+    this.animationFrame = null;
+    let changed = false;
+    this.inTick = true;
+    try {
+      if (this.controls.enabled) changed = this.controls.update();
+    } finally {
+      this.inTick = false;
+    }
+    if (changed || this.needsRender) {
+      this.needsRender = false;
       this.updateGroundVisibility();
       this.renderer.render(this.scene, this.activeCamera);
-    };
-    loop();
+    }
+    if (changed || this.needsRender) this.scheduleRender();
   }
 
 
@@ -658,6 +877,9 @@ export class ThreeStage {
     this.clearDimensions();
     this.groups = new Map();
     this.dimensionGroups = new Map();
+    this.boxRecords = null;
+    this.mergedGroups = null;
+    this.layoutMode = null;
     this.selectionHelper.visible = false;
   }
 
@@ -681,7 +903,10 @@ export class ThreeStage {
   buildForceVisuals() {
     this.clearForceVisuals();
     const field = this.forceField;
-    if (!field?.active) return;
+    if (!field?.active) {
+      this.invalidate();
+      return;
+    }
 
     for (const point of field.points) {
       if (point.visible === false) continue;
@@ -726,12 +951,16 @@ export class ThreeStage {
       label.userData.forcePointId = point.id;
       this.forceLayer.add(label);
     }
+    this.invalidate();
   }
 
 
   buildDimensions(dimensionGroups = this.dimensionGroups, selectedId = this.selectedId) {
     this.clearDimensions();
-    if (!this.showDimensions || !dimensionGroups?.size) return;
+    if (!this.showDimensions || !dimensionGroups?.size) {
+      this.invalidate();
+      return;
+    }
 
     for (const [itemId, entry] of dimensionGroups) {
       if (this.dimensionIds && !this.dimensionIds.has(itemId)) continue;
@@ -773,6 +1002,7 @@ export class ThreeStage {
         if (yDimension) this.dimensionLayer.add(yDimension);
       }
     }
+    this.invalidate();
   }
 
 
@@ -832,32 +1062,129 @@ export class ThreeStage {
   }
 
 
-  setData(boxes = [], options = {}) {
-    this.clearContent();
-    this.itemAnchors = options.itemAnchors || new Map();
-    this.baseBounds = options.bounds || this.boundsFromBoxes(boxes);
-    this.forceField = createForceField(
-      options.forcePoints || [],
-      this.baseBounds,
-      { zScale: this.zDisplayScale },
-    );
-    this.bounds = expandBoundsForForce(this.baseBounds, this.forceField);
-    this.showDimensions = options.showDimensions ?? this.showDimensions;
-    this.dimensionFontScale = normalizeDimensionFontScale(
-      options.dimensionFontScale ?? this.dimensionFontScale,
-    );
-    this.dimensionIds = options.dimensionIds === undefined
-      ? null
-      : new Set(options.dimensionIds);
+  updateRenderQuality(boxCount) {
+    const heavy = boxCount >= MERGE_BOX_THRESHOLD;
+    const pixelCap = heavy ? 1.5 : 2;
+    const ratio = Math.min(window.devicePixelRatio || 1, pixelCap);
+    if (Math.abs(this.renderer.getPixelRatio() - ratio) > 1e-6) {
+      this.renderer.setPixelRatio(ratio);
+    }
+    if (!this.keyLight) return;
+    const shadowSize = heavy ? 1024 : 2048;
+    if (this.keyLight.shadow.mapSize.x !== shadowSize) {
+      this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+      if (this.keyLight.shadow.map) {
+        this.keyLight.shadow.map.dispose();
+        this.keyLight.shadow.map = null;
+      }
+    }
+  }
 
+
+  canReuseLayout(boxes, mode) {
+    if (this.layoutMode !== mode || !this.boxRecords || this.boxRecords.length !== boxes.length) {
+      return false;
+    }
+    for (let index = 0; index < boxes.length; index += 1) {
+      if (this.boxRecords[index].signature !== boxLayoutSignature(boxes[index])) return false;
+    }
+    return true;
+  }
+
+
+  tryReuseLayout(boxes, mode, options) {
+    if (mode === 'merged') {
+      const anchors = new Map();
+      for (const [itemId, info] of this.mergedGroups) {
+        const firstIndex = info.boxIndices[0];
+        const firstRecord = this.boxRecords[firstIndex];
+        const firstPos = boxMeshPosition(boxes[firstIndex], firstRecord.shapeType);
+        const anchorX = firstPos.x - firstRecord.relX;
+        const anchorY = firstPos.y - firstRecord.relY;
+        const anchorZ = firstPos.z - firstRecord.relZ;
+        for (const index of info.boxIndices) {
+          const record = this.boxRecords[index];
+          const pos = boxMeshPosition(boxes[index], record.shapeType);
+          if (
+            Math.abs(pos.x - record.relX - anchorX) > MERGED_ANCHOR_EPSILON
+            || Math.abs(pos.y - record.relY - anchorY) > MERGED_ANCHOR_EPSILON
+            || Math.abs(pos.z - record.relZ - anchorZ) > MERGED_ANCHOR_EPSILON
+          ) {
+            return false;
+          }
+        }
+        anchors.set(itemId, { x: anchorX, y: anchorY, z: anchorZ });
+      }
+
+      const dimensionGroups = new Map();
+      for (const [itemId, info] of this.mergedGroups) {
+        info.group.position.copy(anchors.get(itemId));
+      }
+      for (let index = 0; index < boxes.length; index += 1) {
+        const record = this.boxRecords[index];
+        const dimensionId = record.dimensionId || record.itemId;
+        let entry = dimensionGroups.get(dimensionId);
+        if (!entry) {
+          entry = { box: new THREE.Box3(), itemId: dimensionId };
+          dimensionGroups.set(dimensionId, entry);
+        }
+        const anchor = anchors.get(record.itemId);
+        expandBoxFromBounds(
+          entry.box,
+          record.localDimensionBox,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          0,
+        );
+      }
+      this.dimensionGroups = dimensionGroups;
+    } else {
+      const dimensionGroups = new Map();
+      for (let index = 0; index < boxes.length; index += 1) {
+        const box = boxes[index];
+        const record = this.boxRecords[index];
+        const pos = boxMeshPosition(box, record.shapeType);
+        const rotationRadians = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
+        record.mesh.position.set(pos.x, pos.y, pos.z);
+        record.mesh.rotation.z = rotationRadians;
+        if (record.edges) {
+          record.edges.position.copy(record.mesh.position);
+          record.edges.rotation.z = rotationRadians;
+        }
+        const dimensionId = record.dimensionId || record.itemId;
+        let entry = dimensionGroups.get(dimensionId);
+        if (!entry) {
+          entry = { box: new THREE.Box3(), itemId: dimensionId };
+          dimensionGroups.set(dimensionId, entry);
+        }
+        expandBoxFromBounds(
+          entry.box,
+          record.localGeometryBox,
+          pos.x,
+          pos.y,
+          pos.z,
+          rotationRadians,
+        );
+      }
+      this.dimensionGroups = dimensionGroups;
+    }
+
+    this.content.updateMatrixWorld(true);
+    this.buildForceVisuals();
+    this.setSelection(options.selectedId || null);
+    this.buildDimensions(this.dimensionGroups, this.selectedId);
+    if (options.fit) this.fit();
+    this.invalidate();
+    return true;
+  }
+
+
+  buildSingleLayout(boxes, options) {
+    const { forceActive, forceOpacity, forceGrayscale, translucent } = options;
     const groups = new Map();
     const dimensionGroups = new Map();
-    const forceActive = Boolean(this.forceField?.active);
-    const forceOpacity = forceActive
-      ? clamp(Number(options.forceOpacity ?? 1), 0.1, 1)
-      : 1;
-    const forceGrayscale = forceActive && Boolean(options.forceGrayscale);
-    const translucent = forceActive && forceOpacity < 0.999;
+    const records = [];
     for (const box of boxes) {
       const itemId = box.itemId || box.id;
       let group = groups.get(itemId);
@@ -868,7 +1195,8 @@ export class ThreeStage {
         this.content.add(group);
       }
 
-      const { geometry, shapeType } = createBaseGeometry(box, { deform: forceActive });
+      const shapeType = normalizedShapeType(box.shapeType);
+      const { geometry } = createBaseGeometry(box, { deform: forceActive });
       const material = new THREE.MeshStandardMaterial({
         color: forceActive ? 0xffffff : new THREE.Color(box.color || '#B9B3A5'),
         vertexColors: forceActive,
@@ -879,12 +1207,10 @@ export class ThreeStage {
         metalness: shapeType === 'wirebond' ? 0.42 : 0.015,
       });
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.set(
-        box.x,
-        box.y,
-        shapeType === 'wirebond' ? box.z : box.z + box.height / 2,
-      );
-      mesh.rotation.z = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
+      const meshPos = boxMeshPosition(box, shapeType);
+      const rotationRadians = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
+      mesh.position.set(meshPos.x, meshPos.y, meshPos.z);
+      mesh.rotation.z = rotationRadians;
       mesh.castShadow = !translucent;
       mesh.receiveShadow = true;
       mesh.userData.itemId = itemId;
@@ -902,50 +1228,296 @@ export class ThreeStage {
       }
       group.add(mesh);
 
+      geometry.computeBoundingBox();
+      const localGeometryBox = geometry.boundingBox.clone();
       const dimensionId = box.dimensionId || itemId;
       let dimensionEntry = dimensionGroups.get(dimensionId);
       if (!dimensionEntry) {
         dimensionEntry = { box: new THREE.Box3(), itemId: dimensionId };
         dimensionGroups.set(dimensionId, dimensionEntry);
       }
-      mesh.updateMatrixWorld(true);
-      dimensionEntry.box.expandByObject(mesh);
+      expandBoxFromBounds(
+        dimensionEntry.box,
+        localGeometryBox,
+        meshPos.x,
+        meshPos.y,
+        meshPos.z,
+        rotationRadians,
+      );
 
-      if (forceActive) continue;
+      let edges = null;
+      if (!forceActive) {
+        const edgeGeometry = createBaseEdgeGeometry(shapeType, geometry, box);
+        if (edgeGeometry) {
+          const edgeMaterial = new THREE.LineBasicMaterial({
+            color: 0x2b2c26,
+            transparent: true,
+            opacity: 0.13,
+          });
+          edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+          edges.position.copy(mesh.position);
+          edges.rotation.copy(mesh.rotation);
+          edges.userData.itemId = itemId;
+          group.add(edges);
+        }
+      }
 
-      const edgeGeometry = createBaseEdgeGeometry(shapeType, geometry, box);
-      if (!edgeGeometry) continue;
-      const edgeMaterial = new THREE.LineBasicMaterial({
-        color: 0x2b2c26,
-        transparent: true,
-        opacity: 0.13,
+      records.push({
+        signature: boxLayoutSignature(box),
+        itemId,
+        dimensionId,
+        shapeType,
+        localGeometryBox,
+        mesh,
+        edges,
       });
-      const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
-      edges.position.copy(mesh.position);
-      edges.rotation.copy(mesh.rotation);
-      edges.userData.itemId = itemId;
-      group.add(edges);
+    }
+    return { groups, dimensionGroups, records };
+  }
+
+
+  buildMergedLayout(boxes) {
+    const groups = new Map();
+    const dimensionGroups = new Map();
+    const mergedGroups = new Map();
+    const records = new Array(boxes.length);
+    const indicesByItem = new Map();
+    boxes.forEach((box, index) => {
+      const itemId = box.itemId || box.id;
+      let indices = indicesByItem.get(itemId);
+      if (!indices) {
+        indices = [];
+        indicesByItem.set(itemId, indices);
+      }
+      indices.push(index);
+    });
+
+    for (const [itemId, indices] of indicesByItem) {
+      const firstBox = boxes[indices[0]];
+      const firstShape = normalizedShapeType(firstBox.shapeType);
+      const anchorInfo = this.itemAnchors.get(itemId);
+      const anchor = anchorInfo
+        ? {
+            x: Number(anchorInfo.x) || 0,
+            y: Number(anchorInfo.y) || 0,
+            z: Number(anchorInfo.z) || 0,
+          }
+        : boxMeshPosition(firstBox, firstShape);
+
+      const group = new THREE.Group();
+      group.userData.itemId = itemId;
+      group.position.set(anchor.x, anchor.y, anchor.z);
+      const normalParts = [];
+      const wireParts = [];
+      const edgeParts = [];
+
+      for (const index of indices) {
+        const box = boxes[index];
+        const shapeType = normalizedShapeType(box.shapeType);
+        const { geometry } = createBaseGeometry(box, { deform: false });
+        const meshPos = boxMeshPosition(box, shapeType);
+        const relX = meshPos.x - anchor.x;
+        const relY = meshPos.y - anchor.y;
+        const relZ = meshPos.z - anchor.z;
+        const rotationRadians = ((Number(box.rotationZ) || 0) * Math.PI) / 180;
+        const edgeGeometry = createBaseEdgeGeometry(shapeType, geometry, box);
+
+        if (rotationRadians) geometry.rotateZ(rotationRadians);
+        geometry.translate(relX, relY, relZ);
+        geometry.computeBoundingBox();
+        const localDimensionBox = geometry.boundingBox.clone();
+        const part = {
+          geometry,
+          color: new THREE.Color(box.color || '#B9B3A5'),
+        };
+        if (shapeType === 'wirebond') wireParts.push(part);
+        else normalParts.push(part);
+
+        if (edgeGeometry) {
+          if (rotationRadians) edgeGeometry.rotateZ(rotationRadians);
+          edgeGeometry.translate(relX, relY, relZ);
+          edgeParts.push(edgeGeometry);
+        }
+
+        const dimensionId = box.dimensionId || itemId;
+        let dimensionEntry = dimensionGroups.get(dimensionId);
+        if (!dimensionEntry) {
+          dimensionEntry = { box: new THREE.Box3(), itemId: dimensionId };
+          dimensionGroups.set(dimensionId, dimensionEntry);
+        }
+        expandBoxFromBounds(
+          dimensionEntry.box,
+          localDimensionBox,
+          anchor.x,
+          anchor.y,
+          anchor.z,
+          0,
+        );
+
+        records[index] = {
+          signature: boxLayoutSignature(box),
+          itemId,
+          dimensionId,
+          shapeType,
+          relX,
+          relY,
+          relZ,
+          localDimensionBox,
+        };
+      }
+
+      const normalGeometry = mergeGeometryParts(normalParts);
+      for (const part of normalParts) part.geometry.dispose();
+      if (normalGeometry) {
+        const mesh = new THREE.Mesh(
+          normalGeometry,
+          new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            roughness: 0.63,
+            metalness: 0.015,
+          }),
+        );
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData.itemId = itemId;
+        mesh.userData.baseId = `merged-${itemId}`;
+        mesh.userData.shapeType = 'merged';
+        group.add(mesh);
+      }
+
+      const wireGeometry = mergeGeometryParts(wireParts);
+      for (const part of wireParts) part.geometry.dispose();
+      if (wireGeometry) {
+        const mesh = new THREE.Mesh(
+          wireGeometry,
+          new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            roughness: 0.34,
+            metalness: 0.42,
+          }),
+        );
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData.itemId = itemId;
+        mesh.userData.baseId = `merged-${itemId}`;
+        mesh.userData.shapeType = 'wirebond';
+        group.add(mesh);
+      }
+
+      const mergedEdges = mergeLineGeometries(edgeParts);
+      for (const edgeGeometry of edgeParts) edgeGeometry.dispose();
+      if (mergedEdges) {
+        const edges = new THREE.LineSegments(
+          mergedEdges,
+          new THREE.LineBasicMaterial({
+            color: 0x2b2c26,
+            transparent: true,
+            opacity: 0.13,
+          }),
+        );
+        edges.userData.itemId = itemId;
+        group.add(edges);
+      }
+
+      group.updateMatrixWorld(true);
+      this.content.add(group);
+      groups.set(itemId, group);
+      mergedGroups.set(itemId, { group, boxIndices: indices });
+    }
+    return { groups, dimensionGroups, records, mergedGroups };
+  }
+
+
+  setData(boxes = [], options = {}) {
+    const nextItemAnchors = options.itemAnchors || new Map();
+    const nextBaseBounds = options.bounds || this.boundsFromBoxes(boxes);
+    const nextForceField = createForceField(
+      options.forcePoints || [],
+      nextBaseBounds,
+      { zScale: this.zDisplayScale },
+    );
+    const nextShowDimensions = options.showDimensions ?? this.showDimensions;
+    const nextDimensionFontScale = normalizeDimensionFontScale(
+      options.dimensionFontScale ?? this.dimensionFontScale,
+    );
+    const nextDimensionIds = options.dimensionIds === undefined
+      ? null
+      : new Set(options.dimensionIds);
+    const forceActive = Boolean(nextForceField.active);
+    const wasForceActive = Boolean(this.forceField?.active);
+    const desiredMode = !forceActive && boxes.length >= MERGE_BOX_THRESHOLD
+      ? 'merged'
+      : 'single';
+
+    this.itemAnchors = nextItemAnchors;
+    this.baseBounds = nextBaseBounds;
+    this.forceField = nextForceField;
+    this.bounds = expandBoundsForForce(this.baseBounds, this.forceField);
+    this.showDimensions = nextShowDimensions;
+    this.dimensionFontScale = nextDimensionFontScale;
+    this.dimensionIds = nextDimensionIds;
+
+    if (
+      !forceActive
+      && !wasForceActive
+      && this.canReuseLayout(boxes, desiredMode)
+      && this.tryReuseLayout(boxes, desiredMode, options)
+    ) {
+      this.updateRenderQuality(boxes.length);
+      return;
     }
 
-    this.groups = groups;
-    this.dimensionGroups = dimensionGroups;
+    this.clearContent();
+    this.layoutMode = desiredMode;
+    const forceOpacity = forceActive
+      ? clamp(Number(options.forceOpacity ?? 1), 0.1, 1)
+      : 1;
+    const forceGrayscale = forceActive && Boolean(options.forceGrayscale);
+    const translucent = forceActive && forceOpacity < 0.999;
+    const layout = desiredMode === 'merged'
+      ? this.buildMergedLayout(boxes)
+      : this.buildSingleLayout(boxes, {
+          forceActive,
+          forceOpacity,
+          forceGrayscale,
+          translucent,
+        });
+    this.groups = layout.groups;
+    this.dimensionGroups = layout.dimensionGroups;
+    this.boxRecords = layout.records;
+    this.mergedGroups = layout.mergedGroups || null;
+    this.content.updateMatrixWorld(true);
     this.buildForceVisuals();
     this.setSelection(options.selectedId || null);
-    this.buildDimensions(dimensionGroups, this.selectedId);
+    this.buildDimensions(this.dimensionGroups, this.selectedId);
     if (options.fit) this.fit();
+    this.updateRenderQuality(boxes.length);
+    this.invalidate();
   }
 
 
   setSelection(itemId) {
     this.selectionHelper.visible = false;
     this.selectedId = itemId || null;
-    if (!itemId || !this.groups) return;
+    if (!itemId || !this.groups) {
+      this.invalidate();
+      return;
+    }
     const group = this.groups.get(itemId);
-    if (!group) return;
+    if (!group) {
+      this.invalidate();
+      return;
+    }
     this.selectionBox.setFromObject(group);
-    if (this.selectionBox.isEmpty()) return;
+    if (this.selectionBox.isEmpty()) {
+      this.invalidate();
+      return;
+    }
     this.selectionBox.expandByScalar(0.018);
     this.selectionHelper.visible = true;
+    this.invalidate();
   }
 
 
@@ -996,6 +1568,7 @@ export class ThreeStage {
     } else {
       this.applyOrthoCamera(bounds);
     }
+    this.invalidate();
   }
 
 
@@ -1066,6 +1639,7 @@ export class ThreeStage {
     this.updateGroundVisibility();
     if (options.fit !== false) this.fit();
     this.buildDimensions(this.dimensionGroups, this.selectedId);
+    this.invalidate();
   }
 
 
@@ -1096,6 +1670,7 @@ export class ThreeStage {
   setZDisplayScale(scale) {
     const value = Number(scale);
     this.zDisplayScale = Number.isFinite(value) && value > 0 ? value : 1;
+    this.invalidate();
   }
 
 
@@ -1109,13 +1684,20 @@ export class ThreeStage {
     this.dimensionFontScale = normalizeDimensionFontScale(scale);
     if (this.dimensionGroups) this.buildDimensions(this.dimensionGroups, this.selectedId);
     if (options.fit) this.fit();
+    this.invalidate();
   }
 
 
   renderFrame() {
-    if (this.controls.enabled) this.controls.update();
+    this.inTick = true;
+    try {
+      if (this.controls.enabled) this.controls.update();
+    } finally {
+      this.inTick = false;
+    }
     this.updateGroundVisibility();
     this.renderer.render(this.scene, this.activeCamera);
+    this.needsRender = false;
   }
 
 
@@ -1156,6 +1738,7 @@ export class ThreeStage {
     this.controls.target.copy(target);
     this.controls.update();
     this.buildDimensions(this.dimensionGroups, this.selectedId);
+    this.invalidate();
   }
 
 
@@ -1207,6 +1790,7 @@ export class ThreeStage {
     this.orthoCamera.far = ortho.far;
     this.orthoCamera.zoom = ortho.zoom;
     this.orthoCamera.updateProjectionMatrix();
+    this.invalidate();
   }
 
 
@@ -1327,6 +1911,7 @@ export class ThreeStage {
       this.orthoCamera.updateProjectionMatrix();
       this.renderer.setPixelRatio(oldPixelRatio);
       this.renderer.setSize(rendererSize.x, rendererSize.y, false);
+      this.invalidate();
     }
   }
 
@@ -1402,6 +1987,7 @@ export class ThreeStage {
       this.orthoCamera.updateProjectionMatrix();
       this.renderer.setPixelRatio(oldPixelRatio);
       this.renderer.setSize(rendererSize.x, rendererSize.y, false);
+      this.invalidate();
     }
   }
 
@@ -1409,7 +1995,10 @@ export class ThreeStage {
   bindEvents() {
     this.canvas.style.touchAction = 'none';
     this.canvas.addEventListener('pointerdown', (event) => this.onPointerDown(event));
-    this.canvas.addEventListener('pointermove', (event) => this.onPointerMove(event));
+    this.canvas.addEventListener('pointermove', (event) => {
+      if (this.orbitActive) this.invalidate();
+      this.onPointerMove(event);
+    });
     this.canvas.addEventListener('pointerup', (event) => this.onPointerUp(event));
     this.canvas.addEventListener('pointercancel', (event) => this.onPointerUp(event));
     this.canvas.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -1569,6 +2158,7 @@ export class ThreeStage {
     const factor = Math.exp(-event.deltaY * 0.0014);
     this.orthoCamera.zoom = clamp(this.orthoCamera.zoom * factor, 0.2, 8);
     this.orthoCamera.updateProjectionMatrix();
+    this.invalidate();
   }
 
 

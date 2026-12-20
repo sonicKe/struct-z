@@ -369,9 +369,9 @@ function setupSaveStatus() {
 }
 
 
-function queueSnapshotSave() {
+function queueSnapshotSave({ recompute = true } = {}) {
   if (!app.snapshot) return;
-  computeStack(app.snapshot);
+  if (recompute) computeStack(app.snapshot);
   queueSave(app.snapshot);
 }
 
@@ -2556,8 +2556,9 @@ function setStackItemDimensions(item, enabled) {
 }
 
 
-function renderStackStage(fit = false) {
-  const display = getStackDisplay(app.snapshot, { zScale: app.ui.stackZScale });
+function renderStackStage(fit = false, options = {}) {
+  const display = options.display
+    || getStackDisplay(app.snapshot, { zScale: app.ui.stackZScale });
   const boxes = [];
   const anchors = new Map();
   for (const renderItem of display.renderItems) {
@@ -2632,8 +2633,7 @@ function updateDragHint() {
 }
 
 
-function refreshStackTexts() {
-  const display = getStackDisplay(app.snapshot);
+function refreshStackTexts(display = getStackDisplay(app.snapshot)) {
   updateStackStats(display);
   const metrics = new Map(display.metrics.map((metric) => [metric.item.id, metric]));
   for (const item of app.snapshot.stackScene.items) {
@@ -2667,10 +2667,14 @@ function handleStackDrag(itemId, changes) {
   if (Number.isFinite(changes.z) && (!app.snapshot.stackScene.autoStackZ || item.freePlacement)) {
     item.z = changes.z;
   }
-  computeStack(app.snapshot);
-  renderStackStage(false);
-  refreshStackTexts();
-  queueSnapshotSave();
+  const stack = computeStack(app.snapshot);
+  const display = getStackDisplay(app.snapshot, {
+    zScale: app.ui.stackZScale,
+    stack,
+  });
+  renderStackStage(false, { display });
+  refreshStackTexts(display);
+  queueSnapshotSave({ recompute: false });
 }
 
 

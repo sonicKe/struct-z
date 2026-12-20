@@ -72,6 +72,7 @@
         <button class="nav-item" data-page="settings" type="button">配置</button>
         <button class="nav-item active" data-page="workbench" type="button">Floorplan</button>
         <button class="nav-item" data-page="power" type="button">功耗展示</button>
+        <button class="nav-item" data-page="power-work" type="button">功耗工作</button>
       </nav>
       <button id="backHomeBtn" class="topbar-home-btn" type="button" title="返回 Silicon Desk 主页">← 返回主页</button>
       <div class="topbar-right">
@@ -344,6 +345,86 @@
               <div id="powerCompareChart" class="power-chart-body"></div>
             </section>
           </div>
+        </div>
+      </section>
+
+      <section id="page-power-work" class="page" hidden>
+        <div class="power-page power-work-page">
+          <section class="panel power-hero">
+            <div class="power-hero-copy">
+              <p class="eyebrow">PER-INSTANCE POWER WORKBENCH</p>
+              <h2>功耗工作台</h2>
+              <p id="powerWorkSubtitle" class="subtle">为每个实例分配 Scenario，通过表格与模块功耗树查看汇总。</p>
+            </div>
+            <div class="power-hero-actions">
+              <button id="powerWorkGoFloorplanBtn" class="btn" type="button">返回 Floorplan</button>
+              <button id="powerWorkClearScenariosBtn" class="btn" type="button" title="将当前 Chip 的所有实例 Scenario 重置为自动峰值">全部改为自动</button>
+            </div>
+          </section>
+
+          <section class="panel power-filter-panel">
+            <div class="power-filter-head">
+              <div>
+                <p class="eyebrow">GLOBAL FILTERS</p>
+                <h3>筛选条件</h3>
+                <p class="subtle">PVT、电源域与日期作为全局筛选；Scenario 由下方每个实例单独选择，并随 Chip 自动保存，也可把一组选择保存为可复用的场景方案。</p>
+              </div>
+              <span id="powerWorkReadonlyBadge" class="badge muted">无 Chip</span>
+            </div>
+            <div class="power-filter-grid power-work-filter-grid">
+              <label class="field"><span>PVT</span><select id="powerWorkFilterPvt" aria-label="功耗工作 PVT"></select></label>
+              <label class="field"><span>电源域</span><select id="powerWorkFilterDomain" aria-label="功耗工作电源域"></select></label>
+              <label class="field"><span>日期</span><select id="powerWorkFilterDate" aria-label="功耗工作日期"></select></label>
+            </div>
+            <p id="powerWorkFilterHint" class="subtle power-work-filter-hint"></p>
+          </section>
+
+          <section class="panel power-profile-panel">
+            <div class="power-results-head">
+              <div>
+                <p class="eyebrow">CUSTOM SCENARIOS</p>
+                <h3>自定义场景方案</h3>
+                <p class="subtle">点击方案卡片即可切换应用；先为各实例选择 Scenario，再保存为命名方案（如“视频播放”“待机”），修改后可保存到当前方案或另存为新方案。</p>
+              </div>
+              <div class="power-profile-head-actions">
+                <span id="powerWorkProfileStatus" class="badge muted">未保存方案</span>
+                <button id="powerWorkNewProfileBtn" class="btn btn-primary btn-small" type="button">＋ 保存为新方案</button>
+              </div>
+            </div>
+            <div class="power-profile-body">
+              <div id="powerWorkProfileList" class="power-profile-list"></div>
+              <div id="powerWorkProfileActions" class="power-profile-actions"></div>
+            </div>
+          </section>
+
+          <section id="powerWorkStats" class="power-stat-grid" aria-label="功耗工作统计摘要"></section>
+
+          <section class="panel power-results-panel">
+            <div class="power-results-head">
+              <div>
+                <p class="eyebrow">INSTANCE SCENARIOS</p>
+                <h3>实例场景与功耗明细</h3>
+                <p id="powerWorkTableHint" class="subtle"></p>
+              </div>
+              <span id="powerWorkTableCount" class="badge accent">0 个实例</span>
+            </div>
+            <div id="powerWorkTable" class="power-results-body power-work-table-body"></div>
+          </section>
+
+          <section class="panel power-results-panel power-work-tree-panel">
+            <div class="power-results-head">
+              <div>
+                <p class="eyebrow">MODULE POWER TREE</p>
+                <h3>模块功耗树</h3>
+                <p id="powerWorkTreeHint" class="subtle">Chip → 模块分组 → 实例 → 组合子模块 → 电源域，按选择后的 Scenario 逐层汇总。</p>
+              </div>
+              <div class="power-work-tree-actions">
+                <button id="powerWorkExpandAllBtn" class="btn btn-small" type="button">全部展开</button>
+                <button id="powerWorkCollapseAllBtn" class="btn btn-small" type="button">全部收起</button>
+              </div>
+            </div>
+            <div id="powerWorkTree" class="power-work-tree"></div>
+          </section>
         </div>
       </section>
 

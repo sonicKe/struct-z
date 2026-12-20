@@ -133,6 +133,12 @@ const state = {
   powerShowDomains: true,
   powerCustomKeys: new Set(),
   powerLastChipId: null,
+  powerWorkFilterPvt: "__all__",
+  powerWorkFilterDomain: "__all__",
+  powerWorkFilterDate: "",
+  powerWorkLastChipId: null,
+  powerWorkCollapsed: new Set(),
+  powerWorkActiveProfileId: "",
 };
 
 let chipSaveTimer = null;
@@ -143,6 +149,7 @@ let modulePropagationRenderQueued = false;
 
 const MODULE_AUTO_SAVE_DELAY = 650;
 const PLACEMENT_EPSILON = 1e-6;
+const INSTANCE_ROTATIONS = [0, 90, 180, 270];
 const WORKSPACE_LEFT_MIN = 390;
 const WORKSPACE_RIGHT_MIN = 480;
 const WORKSPACE_SPLITTER_WIDTH = 16;
@@ -204,6 +211,53 @@ function numberValue(value, fallback = 0) {
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function normalizeInstanceRotation(value) {
+  const numeric = Number(value);
+  if (INSTANCE_ROTATIONS.includes(numeric)) return numeric;
+  const snapped = Math.round(numberValue(value, 0) / 90) * 90;
+  return ((snapped % 360) + 360) % 360;
+}
+
+function instanceTransform(instance) {
+  return {
+    rotation: normalizeInstanceRotation(instance?.rotation),
+    mirrorX: Boolean(instance?.mirrorX),
+    mirrorY: Boolean(instance?.mirrorY),
+  };
+}
+
+function transformFootprintSize(baseWidth, baseHeight, rotation) {
+  const width = Math.max(1, numberValue(baseWidth, 1));
+  const height = Math.max(1, numberValue(baseHeight, 1));
+  return normalizeInstanceRotation(rotation) % 180 === 90
+    ? { width: height, height: width }
+    : { width, height };
+}
+
+function moduleFootprintSize(module, rotation) {
+  return transformFootprintSize(module?.width, module?.height, rotation);
+}
+
+function transformCss(transform) {
+  const steps = ["translate(-50%, -50%)"];
+  if (transform.mirrorX || transform.mirrorY) {
+    steps.push(`scale(${transform.mirrorX ? -1 : 1}, ${transform.mirrorY ? -1 : 1})`);
+  }
+  if (transform.rotation) steps.push(`rotate(${transform.rotation}deg)`);
+  return steps.join(" ");
+}
+
+function instanceTransformLabel(value) {
+  const rotation = normalizeInstanceRotation(value?.rotation);
+  const mirrorX = Boolean(value?.mirrorX);
+  const mirrorY = Boolean(value?.mirrorY);
+  const parts = [];
+  if (rotation) parts.push(`${rotation}°`);
+  if (mirrorX) parts.push("X镜像");
+  if (mirrorY) parts.push("Y镜像");
+  return parts.length ? parts.join(" · ") : "0°";
 }
 
 function fmtLength(value) {
@@ -762,6 +816,857 @@ function powerSelectOptionsHtml(options, current, allLabel) {
     const label = value === "__all__" ? allLabel : value;
     return `<option value="${escapeHtml(value)}" ${value === current ? "selected" : ""}>${escapeHtml(label)}</option>`;
   }).join("");
+}
+
+function resetPowerWorkFilters() {
+  state.powerWorkFilterPvt = "__all__";
+  state.powerWorkFilterDomain = "__all__";
+  state.powerWorkFilterDate = "";
+  state.powerWorkLastChipId = null;
+  state.powerWorkCollapsed = new Set();
+  state.powerWorkActiveProfileId = "";
+}
+
+function instancePowerModule(instance) {
+  if (instance?.module && typeof instance.module === "object") return instance.module;
+  return state.modules.find((entry) => entry.id === instance?.moduleId) || null;
+}
+
+function collectPowerWorkRawEntries(module, scopePrefix, depth = 0) {
+  if (!module || depth > 24) return [];
+  const domainMap = new Map(moduleDomains(module).map((domain) => [domain.id, domain.name]));
+  const entries = moduleConditions(module).map((condition) => ({
+    ...condition,
+    moduleId: module.id || "",
+    moduleName: module.name || "",
+    domainName: domainMap.get(condition.domainId) || condition.domainId || "Unknown domain",
+    date: String(condition.date || "").trim(),
+    custom: condition.custom && typeof condition.custom === "object" ? condition.custom : {},
+    scope: scopePrefix,
+  }));
+  if (module.kind === "composite") {
+    for (const child of moduleChildren(module)) {
+      if (!child?.module) continue;
+      const childScope = `${scopePrefix}/${child.id || child.moduleId || child.name || "child"}`;
+      entries.push(...collectPowerWorkRawEntries(child.module, childScope, depth + 1));
+    }
+  }
+  return entries;
+}
+
+function collectModuleScenarioNames(module, depth = 0) {
+  if (!module || depth > 24) return [];
+  const names = moduleConditions(module).map((condition) => condition.scenario);
+  if (module.kind === "composite") {
+    for (const child of moduleChildren(module)) {
+      names.push(...collectModuleScenarioNames(child.module, depth + 1));
+    }
+  }
+  return names;
+}
+
+function powerWorkScenarioNames(module, current = "") {
+  return uniquePowerLabels([
+    ...(state.baseConfig.scenarios || []).map((option) => option.name),
+    ...collectModuleScenarioNames(module),
+    current,
+  ]);
+}
+
+function powerWorkEntryAllowed(entry) {
+  return powerFilterMatches(entry.pvt, state.powerWorkFilterPvt)
+    && powerFilterMatches(entry.domainName, state.powerWorkFilterDomain);
+}
+
+function mergeDomainTotals(lists) {
+  const totals = new Map();
+  for (const list of lists) {
+    for (const item of list || []) {
+      const name = String(item?.name || "Unknown domain");
+      totals.set(name, (totals.get(name) || 0) + numberValue(item?.power));
+    }
+  }
+  return Array.from(totals.entries())
+    .map(([name, power]) => ({ name, power }))
+    .sort((left, right) => right.power - left.power || left.name.localeCompare(right.name, "zh-CN"));
+}
+
+function computePowerWorkModuleNode(module, { scopePrefix, forcedScenario = "", depth = 0 } = {}) {
+  const scenario = String(forcedScenario || "").trim();
+  if (!module || depth > 24) {
+    return {
+      key: scopePrefix || "missing",
+      type: "module",
+      name: "缺失模块",
+      moduleName: "",
+      moduleId: "",
+      kind: "leaf",
+      color: "#94A3B8",
+      forcedScenario: scenario,
+      scenarioLabel: scenario || "无数据",
+      primaryScenario: scenario,
+      total: 0,
+      domains: [],
+      ownDomains: [],
+      children: [],
+      conditionCount: 0,
+      entriesCount: 0,
+      effectiveDates: [],
+      fallbackCount: 0,
+    };
+  }
+  const domainMap = new Map(moduleDomains(module).map((domain) => [domain.id, domain.name]));
+  const ownRaw = moduleConditions(module).map((condition) => ({
+    ...condition,
+    moduleId: module.id || "",
+    moduleName: module.name || "",
+    domainName: domainMap.get(condition.domainId) || condition.domainId || "Unknown domain",
+    date: String(condition.date || "").trim(),
+    custom: condition.custom && typeof condition.custom === "object" ? condition.custom : {},
+    scope: scopePrefix,
+  }));
+  let ownCandidates = ownRaw.filter(powerWorkEntryAllowed);
+  if (scenario) ownCandidates = ownCandidates.filter((entry) => powerFilterMatches(entry.scenario, scenario));
+  const ownEffective = selectEffectiveDateEntries(ownCandidates, state.powerWorkFilterDate);
+  const ownSummary = summarizeEntries(ownEffective.entries);
+
+  const children = [];
+  if (module.kind === "composite") {
+    for (const child of moduleChildren(module)) {
+      const childScenario = scenario || String(child?.scenario || "").trim();
+      const childScope = `${scopePrefix}/${child?.id || child?.moduleId || child?.name || "child"}`;
+      const childNode = computePowerWorkModuleNode(child?.module, {
+        scopePrefix: childScope,
+        forcedScenario: childScenario,
+        depth: depth + 1,
+      });
+      childNode.childName = child?.name || child?.module?.name || "子实例";
+      childNode.childModuleId = child?.moduleId || "";
+      childNode.transformLabel = instanceTransformLabel(child);
+      children.push(childNode);
+    }
+  }
+  const total = ownSummary.peak + children.reduce((sum, child) => sum + child.total, 0);
+  const domains = mergeDomainTotals([ownSummary.domainTotals, ...children.map((child) => child.domains)]);
+  const effectiveDates = uniquePowerLabels([
+    ...ownEffective.effectiveDates,
+    ...children.flatMap((child) => child.effectiveDates || []),
+  ]).sort((left, right) => right.localeCompare(left, "en"));
+  const conditionCount = ownSummary.conditionCount + children.reduce((sum, child) => sum + child.conditionCount, 0);
+  const entriesCount = ownEffective.entries.length + children.reduce((sum, child) => sum + child.entriesCount, 0);
+  const fallbackCount = (ownEffective.fallback ? 1 : 0) + children.reduce((sum, child) => sum + child.fallbackCount, 0);
+
+  let scenarioLabel = scenario || "自动（峰值）";
+  let primaryScenario = scenario;
+  if (!scenario) {
+    if (ownSummary.scenarios.length && !children.length) {
+      primaryScenario = ownSummary.scenarios[0]?.name || "";
+      scenarioLabel = primaryScenario ? `自动峰值 · ${primaryScenario}` : "自动（峰值）";
+    } else if (children.length) {
+      const childScenarios = uniquePowerLabels(children.map((child) => {
+        if (child.forcedScenario) return child.forcedScenario;
+        return child.primaryScenario || "";
+      }));
+      if (childScenarios.length === 1) {
+        primaryScenario = childScenarios[0];
+        scenarioLabel = `自动 · ${primaryScenario}`;
+      } else if (childScenarios.length > 1) {
+        scenarioLabel = `自动 · ${childScenarios.join(" / ")}`;
+      }
+    }
+  }
+  return {
+    key: scopePrefix,
+    type: "module",
+    name: module.name || "未命名模块",
+    moduleName: module.name || "",
+    moduleId: module.id || "",
+    kind: module.kind || "leaf",
+    color: safeColor(module.color),
+    forcedScenario: scenario,
+    scenarioLabel,
+    primaryScenario,
+    total,
+    domains,
+    ownDomains: ownSummary.domainTotals,
+    children,
+    conditionCount,
+    entriesCount,
+    effectiveDates,
+    fallbackCount,
+  };
+}
+
+function buildPowerWorkModel(chip) {
+  if (!chip) return null;
+  const rawEntries = (chip.instances || []).flatMap((instance) => {
+    const module = instancePowerModule(instance);
+    return module ? collectPowerWorkRawEntries(module, instance.id) : [];
+  });
+  const rawPvts = uniquePowerLabels([
+    ...(state.baseConfig.pvts || []).map((option) => option.name),
+    ...rawEntries.map((entry) => entry.pvt),
+  ]);
+  const rawDomains = uniquePowerLabels([
+    ...(state.baseConfig.domains || []).map((option) => option.name),
+    ...rawEntries.map((entry) => entry.domainName),
+  ]);
+  const dates = uniquePowerLabels(rawEntries.map((entry) => entry.date))
+    .sort((left, right) => right.localeCompare(left, "en"));
+  const pvtOptions = ["__all__", ...rawPvts];
+  const domainOptions = ["__all__", ...rawDomains];
+  const dateOptions = ["__all__", ...dates];
+  if (!pvtOptions.includes(state.powerWorkFilterPvt)) state.powerWorkFilterPvt = "__all__";
+  if (!domainOptions.includes(state.powerWorkFilterDomain)) state.powerWorkFilterDomain = "__all__";
+  if (!dateOptions.includes(state.powerWorkFilterDate)) state.powerWorkFilterDate = dates[0] || "__all__";
+
+  const rows = (chip.instances || []).map((instance) => {
+    const module = instancePowerModule(instance) || {};
+    const scenario = String(instance.scenario || "").trim();
+    const node = computePowerWorkModuleNode(module, { scopePrefix: instance.id, forcedScenario: scenario });
+    const transform = instanceTransform(instance);
+    const domainMap = new Map(node.domains.map((item) => [item.name, item.power]));
+    return {
+      id: instance.id,
+      instance,
+      module,
+      name: instance.name || "未命名实例",
+      moduleName: module.name || instance.moduleId || "缺失模块",
+      moduleId: instance.moduleId || module.id || "",
+      kind: module.kind || "leaf",
+      color: safeColor(instance.color || module.color),
+      x: numberValue(instance.x),
+      y: numberValue(instance.y),
+      width: numberValue(instance.width),
+      height: numberValue(instance.height),
+      transform,
+      transformLabel: instanceTransformLabel(transform),
+      scenario,
+      scenarioOptions: powerWorkScenarioNames(module, scenario),
+      scenarioLabel: node.scenarioLabel,
+      power: node.total,
+      domains: node.domains,
+      domainMap,
+      conditionCount: node.conditionCount,
+      entriesCount: node.entriesCount,
+      effectiveDates: node.effectiveDates,
+      fallbackCount: node.fallbackCount,
+      node,
+      hasData: node.conditionCount > 0,
+    };
+  });
+  const domainOrder = uniquePowerLabels([
+    ...(state.baseConfig.domains || []).map((option) => option.name),
+    ...rows.flatMap((row) => Array.from(row.domainMap.keys())),
+  ]).filter((domain) => rows.some((row) => row.domainMap.has(domain)));
+  const domainTotals = Object.fromEntries(domainOrder.map((domain) => [
+    domain,
+    rows.reduce((sum, row) => sum + (row.domainMap.get(domain) || 0), 0),
+  ]));
+  const totalPower = rows.reduce((sum, row) => sum + row.power, 0);
+  const scenarioCounts = new Map();
+  for (const row of rows) {
+    const key = row.scenario || (row.node.primaryScenario ? `自动(${row.node.primaryScenario})` : "自动");
+    scenarioCounts.set(key, (scenarioCounts.get(key) || 0) + 1);
+  }
+  const scenarioMix = Array.from(scenarioCounts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name, "zh-CN"));
+
+  const moduleGroups = new Map();
+  for (const row of rows) {
+    const key = row.moduleId || `name:${row.moduleName}`;
+    if (!moduleGroups.has(key)) {
+      moduleGroups.set(key, {
+        key,
+        moduleId: row.moduleId,
+        name: row.moduleName,
+        kind: row.kind,
+        color: row.color,
+        instances: [],
+        power: 0,
+        conditionCount: 0,
+        scenarioCounts: new Map(),
+      });
+    }
+    const group = moduleGroups.get(key);
+    group.instances.push(row);
+    group.power += row.power;
+    group.conditionCount += row.conditionCount;
+    const scenarioKey = row.scenario || (row.node.primaryScenario ? `自动(${row.node.primaryScenario})` : "自动");
+    group.scenarioCounts.set(scenarioKey, (group.scenarioCounts.get(scenarioKey) || 0) + 1);
+  }
+  const groups = Array.from(moduleGroups.values()).map((group) => ({
+    ...group,
+    scenarioMix: Array.from(group.scenarioCounts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name, "zh-CN")),
+    instances: group.instances.slice().sort((left, right) => left.name.localeCompare(right.name, "zh-CN")),
+  })).sort((left, right) => right.power - left.power || left.name.localeCompare(right.name, "zh-CN"));
+
+  return {
+    chip,
+    rows,
+    groups,
+    pvtOptions,
+    domainOptions,
+    dateOptions,
+    dates,
+    domains: domainOrder,
+    domainTotals,
+    totalPower,
+    scenarioMix,
+    fallbackRowCount: rows.filter((row) => row.fallbackCount > 0).length,
+    noDataRowCount: rows.filter((row) => !row.hasData).length,
+    filterLabels: {
+      pvt: state.powerWorkFilterPvt === "__all__" ? "全部 PVT（峰值）" : state.powerWorkFilterPvt,
+      domain: state.powerWorkFilterDomain === "__all__" ? "全部电源域" : state.powerWorkFilterDomain,
+      date: state.powerWorkFilterDate === "__all__" ? "全部日期" : state.powerWorkFilterDate,
+    },
+  };
+}
+
+function powerWorkScenarioSelectHtml(row, editable) {
+  const options = [
+    `<option value="" ${row.scenario ? "" : "selected"}>自动（峰值）</option>`,
+    ...row.scenarioOptions.map((name) => `<option value="${escapeHtml(name)}" ${name.toLowerCase() === row.scenario.toLowerCase() ? "selected" : ""}>${escapeHtml(name)}</option>`),
+  ].join("");
+  return `<select class="power-work-scenario-select" data-power-work-scenario="${escapeHtml(row.id)}" ${editable ? "" : "disabled"} title="${editable ? "为这个实例选择 Scenario；自动表示按模块自身峰值场景计算" : "共享 Chip 只读"}">${options}</select>`;
+}
+
+function renderPowerWorkStats(model) {
+  const container = $("#powerWorkStats");
+  if (!container) return;
+  if (!model) {
+    container.innerHTML = `
+      <article class="power-stat-card"><span>总功耗</span><strong>—</strong><small>请选择 Chip</small></article>
+      <article class="power-stat-card"><span>实例</span><strong>0</strong><small>—</small></article>
+      <article class="power-stat-card"><span>场景分布</span><strong>—</strong><small>—</small></article>
+      <article class="power-stat-card"><span>当前筛选</span><strong>—</strong><small>—</small></article>`;
+    return;
+  }
+  const dataRows = model.rows.length - model.noDataRowCount;
+  const scenarioText = model.scenarioMix.length
+    ? model.scenarioMix.map((item) => `${item.name} × ${item.count}`).join(" · ")
+    : "—";
+  container.innerHTML = `
+    <article class="power-stat-card accent"><span>实例总功耗</span><strong>${fmtPower(model.totalPower)}</strong><small>${model.rows.length} 个实例按各自 Scenario 叠加</small></article>
+    <article class="power-stat-card"><span>实例覆盖</span><strong>${model.rows.length}</strong><small>${dataRows} 个有数据 · ${model.noDataRowCount} 个无数据</small></article>
+    <article class="power-stat-card"><span>场景分布</span><strong class="power-work-stat-text">${escapeHtml(scenarioText)}</strong><small>显式场景 / 自动峰值</small></article>
+    <article class="power-stat-card"><span>当前筛选</span><strong class="power-work-stat-text">${escapeHtml(model.filterLabels.pvt)}</strong><small>${escapeHtml(model.filterLabels.date)} · ${escapeHtml(model.filterLabels.domain)}</small></article>`;
+}
+
+function renderPowerWorkTable(model) {
+  const container = $("#powerWorkTable");
+  const hint = $("#powerWorkTableHint");
+  const count = $("#powerWorkTableCount");
+  if (!container) return;
+  if (!model || !state.activeChip) {
+    if (hint) hint.textContent = "请先在 Floorplan 中选择或创建 Chip。";
+    if (count) count.textContent = "0 个实例";
+    container.innerHTML = '<div class="power-table-empty"><strong>还没有可用的 Chip</strong><span>先在 Floorplan 放置模块，再回来为实例分配 Scenario。</span></div>';
+    return;
+  }
+  if (hint) {
+    hint.textContent = `${model.filterLabels.pvt} · ${model.filterLabels.domain} · 日期 ${model.filterLabels.date} · 表格内可直接修改每个实例的 Scenario，修改会随 Chip 自动保存。`;
+  }
+  if (count) count.textContent = `${model.rows.length} 个实例`;
+  if (!model.rows.length) {
+    container.innerHTML = '<div class="power-table-empty"><strong>当前 Chip 还没有实例</strong><span>请先到 Floorplan 添加模块。</span></div>';
+    return;
+  }
+  const editable = Boolean(state.activeChip.editable);
+  const domains = model.domains;
+  const domainHeaders = domains.map((domain) => `<th class="num" title="${escapeHtml(domain)} 实例功耗">${escapeHtml(domain)}</th>`).join("");
+  const body = model.rows.map((row) => {
+    const domainCells = domains.map((domain) => (
+      `<td class="num">${row.domainMap.has(domain) ? fmtPower(row.domainMap.get(domain)) : '<span class="muted">—</span>'}</td>`
+    )).join("");
+    const dateText = row.effectiveDates.length ? row.effectiveDates.join(" / ") : "—";
+    const fallback = row.fallbackCount > 0 ? `<span class="date-fallback" title="目标日期之前无数据，已向后退回最近日期">↩</span>` : "";
+    return `<tr class="${row.hasData ? "" : "power-work-row-empty"}">
+      <td><div class="power-module-cell"><span class="power-module-swatch" style="background:${safeColor(row.color)}"></span><span class="power-module-copy"><strong title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</strong><small>${escapeHtml(row.moduleName)} · ${row.x.toFixed(0)}, ${row.y.toFixed(0)} · ${fmtMicro(row.width)}×${fmtMicro(row.height)} µm</small></span></div></td>
+      <td><span class="badge muted">${escapeHtml(row.transformLabel)}</span></td>
+      <td><div class="power-work-scenario-cell">${powerWorkScenarioSelectHtml(row, editable)}<small>${escapeHtml(row.scenarioLabel)}</small></div></td>
+      <td>${escapeHtml(dateText)}${fallback}</td>
+      ${domainCells}
+      <td class="num power-value">${row.hasData ? fmtPower(row.power) : '<span class="muted">—</span>'}</td>
+    </tr>`;
+  }).join("");
+  const domainFooter = domains.map((domain) => {
+    const value = model.domainTotals[domain] || 0;
+    return `<td class="num">${value > 0 ? fmtPower(value) : '<span class="muted">—</span>'}</td>`;
+  }).join("");
+  const mixText = model.scenarioMix.map((item) => `${item.name} × ${item.count}`).join(" · ") || "—";
+  container.innerHTML = `
+    <table class="power-table power-work-table">
+      <thead><tr>
+        <th>实例 / 模块</th><th>方向</th><th>Scenario</th><th>有效日期</th>
+        ${domainHeaders}
+        <th class="num">实例功耗</th>
+      </tr></thead>
+      <tbody>${body}</tbody>
+      <tfoot><tr>
+        <td>合计 <span class="muted">${model.rows.length} 个实例</span></td>
+        <td></td><td colspan="2">${escapeHtml(mixText)}</td>
+        ${domainFooter}
+        <td class="num power-value">${fmtPower(model.totalPower)}</td>
+      </tr></tfoot>
+    </table>`;
+}
+
+function powerTreeMeterHtml(power, rootTotal) {
+  const ratio = rootTotal > 0 ? clamp(numberValue(power) / rootTotal, 0, 1) : 0;
+  return `<span class="power-tree-meter" aria-hidden="true"><i style="width:${(ratio * 100).toFixed(1)}%"></i></span>`;
+}
+
+function powerTreeOpenAttr(key) {
+  return state.powerWorkCollapsed.has(key) ? "" : "open";
+}
+
+function powerTreeScenarioBadge(node, forcedScenario = "") {
+  if (forcedScenario) return `<span class="badge accent">${escapeHtml(forcedScenario)}</span>`;
+  return `<span class="badge muted">${escapeHtml(node.scenarioLabel || "自动（峰值）")}</span>`;
+}
+
+function powerWorkDomainTreeHtml(domain, rootTotal) {
+  return `<div class="power-tree-row power-tree-domain-row">
+    <span class="power-tree-bullet"></span>
+    <span class="power-tree-label-copy"><strong>${escapeHtml(domain.name)}</strong><small>电源域</small></span>
+    ${powerTreeMeterHtml(domain.power, rootTotal)}
+    <strong class="power-tree-power">${fmtPower(domain.power)}</strong>
+  </div>`;
+}
+
+function powerWorkModuleTreeHtml(node, { keyPrefix, rootTotal }) {
+  const key = `${keyPrefix}/mod:${node.key}`;
+  const childHtml = [
+    ...(node.children || []).map((child) => powerWorkModuleTreeHtml(child, { keyPrefix: key, rootTotal })),
+    ...(node.ownDomains || []).map((domain) => powerWorkDomainTreeHtml(domain, rootTotal)),
+  ].join("");
+  const scenarioBadge = powerTreeScenarioBadge(node, node.forcedScenario);
+  return `<details class="power-tree-node power-tree-module-node" data-tree-key="${escapeHtml(key)}" ${powerTreeOpenAttr(key)}>
+    <summary>
+      <span class="power-tree-color" style="background:${safeColor(node.color)}"></span>
+      <span class="power-tree-label-copy"><strong>${escapeHtml(node.childName || node.name)}</strong><small>${escapeHtml(node.name)}${node.transformLabel ? ` · ${escapeHtml(node.transformLabel)}` : ""}</small></span>
+      <span class="power-tree-meta">${scenarioBadge}</span>
+      ${powerTreeMeterHtml(node.total, rootTotal)}
+      <strong class="power-tree-power">${node.conditionCount ? fmtPower(node.total) : '<span class="muted">—</span>'}</strong>
+    </summary>
+    ${childHtml ? `<div class="power-tree-children">${childHtml}</div>` : ""}
+  </details>`;
+}
+
+function powerWorkInstanceTreeHtml(row, rootTotal) {
+  const key = `inst:${row.id}`;
+  const childHtml = [
+    ...(row.node.children || []).map((child) => powerWorkModuleTreeHtml(child, { keyPrefix: key, rootTotal })),
+    ...(row.node.ownDomains || []).map((domain) => powerWorkDomainTreeHtml(domain, rootTotal)),
+  ].join("");
+  const scenarioBadge = row.scenario
+    ? `<span class="badge accent">${escapeHtml(row.scenario)}</span>`
+    : `<span class="badge muted">${escapeHtml(row.scenarioLabel)}</span>`;
+  return `<details class="power-tree-node power-tree-instance-node" data-tree-key="${escapeHtml(key)}" ${powerTreeOpenAttr(key)}>
+    <summary>
+      <span class="power-tree-color" style="background:${safeColor(row.color)}"></span>
+      <span class="power-tree-label-copy"><strong>${escapeHtml(row.name)}</strong><small>${escapeHtml(row.moduleName)} · ${fmtMicro(row.width)}×${fmtMicro(row.height)} µm · ${escapeHtml(row.transformLabel)}</small></span>
+      <span class="power-tree-meta">${scenarioBadge}</span>
+      ${powerTreeMeterHtml(row.power, rootTotal)}
+      <strong class="power-tree-power">${row.hasData ? fmtPower(row.power) : '<span class="muted">—</span>'}</strong>
+    </summary>
+    ${childHtml ? `<div class="power-tree-children">${childHtml}</div>` : ""}
+  </details>`;
+}
+
+function powerWorkGroupTreeHtml(group, rootTotal) {
+  const key = `group:${group.key}`;
+  const mixHtml = group.scenarioMix.map((item) => `<span class="badge muted">${escapeHtml(item.name)} × ${item.count}</span>`).join("");
+  return `<details class="power-tree-node power-tree-group" data-tree-key="${escapeHtml(key)}" ${powerTreeOpenAttr(key)}>
+    <summary>
+      <span class="power-tree-color" style="background:${safeColor(group.color)}"></span>
+      <span class="power-tree-label-copy"><strong>${escapeHtml(group.name)}</strong><small>${group.kind === "composite" ? "组合模块" : "基础模块"} · ${group.instances.length} 个实例</small></span>
+      <span class="power-tree-meta power-tree-scenario-mix">${mixHtml || '<span class="badge muted">无数据</span>'}</span>
+      ${powerTreeMeterHtml(group.power, rootTotal)}
+      <strong class="power-tree-power">${fmtPower(group.power)}</strong>
+    </summary>
+    <div class="power-tree-children">${group.instances.map((row) => powerWorkInstanceTreeHtml(row, rootTotal)).join("")}</div>
+  </details>`;
+}
+
+function renderPowerWorkTree(model) {
+  const container = $("#powerWorkTree");
+  if (!container) return;
+  if (!model || !state.activeChip) {
+    container.innerHTML = '<div class="power-table-empty"><strong>还没有可用的 Chip</strong><span>先在 Floorplan 放置模块后，这里会显示 Chip → 模块 → 实例 → 子模块 / 电源域的功耗树。</span></div>';
+    return;
+  }
+  if (!model.rows.length) {
+    container.innerHTML = '<div class="power-table-empty"><strong>当前 Chip 还没有实例</strong><span>请先到 Floorplan 添加模块。</span></div>';
+    return;
+  }
+  const rootTotal = model.totalPower;
+  const rootKey = "chip";
+  container.innerHTML = `<details class="power-tree-node power-tree-root" data-tree-key="${rootKey}" ${powerTreeOpenAttr(rootKey)}>
+    <summary>
+      <span class="power-tree-root-icon">P<sup>2</sup></span>
+      <span class="power-tree-label-copy"><strong>${escapeHtml(state.activeChip.name)}</strong><small>Chip 汇总 · ${model.rows.length} 个实例 · ${model.groups.length} 种模块</small></span>
+      ${powerTreeMeterHtml(rootTotal, rootTotal)}
+      <strong class="power-tree-power">${fmtPower(rootTotal)}</strong>
+    </summary>
+    <div class="power-tree-children">${model.groups.map((group) => powerWorkGroupTreeHtml(group, rootTotal)).join("")}</div>
+  </details>`;
+  container.querySelectorAll("details[data-tree-key]").forEach((details) => {
+    details.addEventListener("toggle", () => {
+      const key = details.dataset.treeKey;
+      if (!key) return;
+      if (details.open) state.powerWorkCollapsed.delete(key);
+      else state.powerWorkCollapsed.add(key);
+    });
+  });
+}
+
+function chipScenarioProfiles(chip) {
+  if (!Array.isArray(chip?.scenarioProfiles)) return [];
+  return chip.scenarioProfiles.filter((profile) => profile && typeof profile === "object");
+}
+
+function ensureChipScenarioProfiles(chip) {
+  if (!chip) return [];
+  if (!Array.isArray(chip.scenarioProfiles)) chip.scenarioProfiles = [];
+  chip.scenarioProfiles = chip.scenarioProfiles.filter((profile) => profile && typeof profile === "object");
+  return chip.scenarioProfiles;
+}
+
+function currentScenarioAssignments(chip) {
+  const assignments = {};
+  for (const instance of chip?.instances || []) {
+    const scenario = String(instance?.scenario || "").trim();
+    if (instance?.id && scenario) assignments[instance.id] = scenario;
+  }
+  return assignments;
+}
+
+function scenarioProfileMatchesChip(profile, chip) {
+  if (!profile || !chip) return false;
+  const assignments = profile.assignments && typeof profile.assignments === "object" ? profile.assignments : {};
+  for (const instance of chip.instances || []) {
+    const current = String(instance?.scenario || "").trim();
+    const saved = String(assignments[instance.id] || "").trim();
+    if (current !== saved) return false;
+  }
+  return true;
+}
+
+function scenarioProfileDistribution(profile, chip) {
+  const assignments = profile?.assignments && typeof profile.assignments === "object" ? profile.assignments : {};
+  const instances = chip?.instances || [];
+  const instanceIds = new Set(instances.map((instance) => instance.id));
+  const counts = new Map();
+  let autoCount = 0;
+  for (const instance of instances) {
+    const scenario = String(assignments[instance.id] || "").trim();
+    if (!scenario) autoCount += 1;
+    else counts.set(scenario, (counts.get(scenario) || 0) + 1);
+  }
+  const parts = Array.from(counts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name, "zh-CN"))
+    .map((item) => `${item.name} × ${item.count}`);
+  if (autoCount) parts.push(`自动 × ${autoCount}`);
+  const staleCount = Object.keys(assignments).filter((id) => !instanceIds.has(id)).length;
+  if (staleCount) parts.push(`失效 × ${staleCount}`);
+  return parts.length ? parts.join(" · ") : "尚无实例设置";
+}
+
+function activePowerWorkProfile(chip) {
+  const profiles = chipScenarioProfiles(chip);
+  if (!profiles.length) {
+    state.powerWorkActiveProfileId = "";
+    return null;
+  }
+  let activeId = String(state.powerWorkActiveProfileId || "");
+  if (!profiles.some((profile) => profile.id === activeId)) {
+    const persistedId = String(chip?.activeScenarioProfileId || "");
+    activeId = profiles.some((profile) => profile.id === persistedId) ? persistedId : "";
+  }
+  state.powerWorkActiveProfileId = activeId;
+  return profiles.find((profile) => profile.id === activeId) || null;
+}
+
+function scenarioProfileNameTaken(chip, name, excludeId = "") {
+  const normalized = String(name || "").trim().toLowerCase();
+  return chipScenarioProfiles(chip).some((profile) => (
+    profile.id !== excludeId && String(profile.name || "").trim().toLowerCase() === normalized
+  ));
+}
+
+function renderPowerWorkProfiles() {
+  const list = $("#powerWorkProfileList");
+  const actions = $("#powerWorkProfileActions");
+  const status = $("#powerWorkProfileStatus");
+  const newButton = $("#powerWorkNewProfileBtn");
+  const chip = state.activeChip;
+  const editable = Boolean(chip?.editable);
+  const profiles = chipScenarioProfiles(chip);
+  const active = activePowerWorkProfile(chip);
+  const dirty = Boolean(active) && !scenarioProfileMatchesChip(active, chip);
+  if (newButton) {
+    newButton.disabled = !editable || !(chip?.instances || []).length;
+    newButton.title = !chip
+      ? "请先选择 Chip"
+      : !editable
+        ? "共享 Chip 只读"
+        : !(chip.instances || []).length ? "请先在 Floorplan 放置实例" : "把当前每个实例的 Scenario 选择保存为一个命名方案";
+  }
+  if (status) {
+    if (!chip) {
+      status.textContent = "无 Chip";
+      status.className = "badge muted";
+    } else if (!profiles.length) {
+      status.textContent = "未保存方案";
+      status.className = "badge muted";
+    } else if (!active) {
+      status.textContent = `${profiles.length} 个方案`;
+      status.className = "badge muted";
+    } else if (!editable) {
+      status.textContent = `共享方案 · ${active.name}`;
+      status.className = "badge amber";
+    } else if (dirty) {
+      status.textContent = `当前方案已修改 · ${active.name}`;
+      status.className = "badge amber";
+    } else {
+      status.textContent = `当前方案 · ${active.name}`;
+      status.className = "badge teal";
+    }
+  }
+  if (!list) return;
+  if (!profiles.length) {
+    list.innerHTML = '<div class="power-profile-empty">还没有场景方案。先在下方表格为每个实例选择 Scenario，再点击右上角“保存为新方案”，即可保存多个可切换的场景。</div>';
+  } else {
+    list.innerHTML = profiles.map((profile) => {
+      const selected = profile.id === state.powerWorkActiveProfileId;
+      const applied = scenarioProfileMatchesChip(profile, chip);
+      const badge = selected
+        ? (applied ? '<span class="badge teal">已应用</span>' : '<span class="badge amber">已修改</span>')
+        : "";
+      return `<button class="power-profile-card ${selected ? "active" : ""}" data-profile-select="${escapeHtml(profile.id)}" type="button" title="点击应用此方案${profile.description ? ` · ${escapeHtml(profile.description)}` : ""}">
+        <span class="power-profile-card-head"><strong>${escapeHtml(profile.name || "未命名方案")}</strong>${badge}</span>
+        <small>${escapeHtml(scenarioProfileDistribution(profile, chip))}</small>
+        ${profile.description ? `<small class="power-profile-desc">${escapeHtml(profile.description)}</small>` : ""}
+      </button>`;
+    }).join("");
+  }
+  if (!actions) return;
+  if (!active) {
+    actions.innerHTML = profiles.length
+      ? '<div class="power-profile-actions-copy"><strong>未选择方案</strong><small>点击上方方案卡片以选择，再应用或维护该方案。</small></div>'
+      : "";
+    return;
+  }
+  actions.innerHTML = `
+    <div class="power-profile-actions-copy">
+      <strong>${escapeHtml(active.name)}</strong>
+      <small>${dirty ? "当前实例选择与该方案不一致。可把修改保存到当前方案，或用右上角“保存为新方案”另存。" : "当前实例选择与该方案一致。点击其他方案卡片即可切换；修改后可保存到当前方案或另存为新方案。"}</small>
+    </div>
+    <div class="power-profile-action-buttons">
+      <button class="btn btn-small btn-primary" data-profile-action="overwrite" type="button" ${dirty && editable ? "" : "disabled"} title="用当前每个实例的 Scenario 覆盖保存到当前方案">保存修改到当前方案</button>
+      <button class="btn btn-small" data-profile-action="rename" type="button" ${editable ? "" : "disabled"}>重命名</button>
+      <button class="btn btn-small btn-danger-ghost" data-profile-action="delete" type="button" ${editable ? "" : "disabled"}>删除</button>
+    </div>`;
+}
+
+function savePowerWorkProfileAsNewDialog() {
+  const chip = state.activeChip;
+  if (!chip?.editable) return;
+  if (!(chip.instances || []).length) return toast("当前 Chip 还没有实例。", "error");
+  const count = chipScenarioProfiles(chip).length;
+  const distribution = scenarioProfileDistribution({ assignments: currentScenarioAssignments(chip) }, chip);
+  openFormDialog({
+    eyebrow: "NEW SCENARIO PROFILE",
+    title: "保存为新的场景方案",
+    fields: [
+      { id: "scenarioProfileName", label: "方案名称", value: `方案 ${count + 1}`, span: 2, maxlength: 120 },
+      { id: "scenarioProfileDescription", label: "说明（可选）", value: "", span: 2, maxlength: 500 },
+    ],
+    bodyPrefix: `<div class="readonly-note" style="margin-bottom:14px">将保存当前 ${(chip.instances || []).length} 个实例的 Scenario 选择：${escapeHtml(distribution)}。</div>`,
+    submitLabel: "保存方案",
+    onSubmit: async (values) => {
+      const name = values.scenarioProfileName.trim();
+      if (!name) throw new Error("请填写方案名称");
+      if (scenarioProfileNameTaken(chip, name)) throw new Error("已存在同名场景方案，请换一个名称");
+      const profiles = ensureChipScenarioProfiles(chip);
+      const now = new Date().toISOString();
+      const profile = {
+        id: uid("scn"),
+        name,
+        description: values.scenarioProfileDescription.trim(),
+        assignments: currentScenarioAssignments(chip),
+        createdAt: now,
+        updatedAt: now,
+      };
+      profiles.push(profile);
+      chip.activeScenarioProfileId = profile.id;
+      state.powerWorkActiveProfileId = profile.id;
+      markChipDirty();
+      renderPowerWorkPage();
+      toast(`场景方案“${name}”已保存并设为当前方案。`, "success");
+    },
+  });
+}
+
+function applyPowerWorkProfile(profileId) {
+  const chip = state.activeChip;
+  if (!chip?.editable) return;
+  const profile = chipScenarioProfiles(chip).find((entry) => entry.id === profileId);
+  if (!profile) return;
+  const assignments = profile.assignments && typeof profile.assignments === "object" ? profile.assignments : {};
+  for (const instance of chip.instances || []) {
+    instance.scenario = String(assignments[instance.id] || "").trim();
+  }
+  chip.activeScenarioProfileId = profile.id;
+  state.powerWorkActiveProfileId = profile.id;
+  markChipDirty();
+  renderPowerWorkPage();
+  toast(`已应用场景方案“${profile.name}”。`, "success");
+}
+
+function activatePowerWorkProfile(profileId) {
+  const chip = state.activeChip;
+  if (!chip) return;
+  const target = chipScenarioProfiles(chip).find((entry) => entry.id === profileId);
+  if (!target) return;
+  const current = activePowerWorkProfile(chip);
+  if (!chip.editable) {
+    state.powerWorkActiveProfileId = profileId;
+    renderPowerWorkPage();
+    return;
+  }
+  if (current && current.id === profileId) {
+    state.powerWorkActiveProfileId = profileId;
+    renderPowerWorkPage();
+    return;
+  }
+  const targetAssignments = target.assignments && typeof target.assignments === "object" ? target.assignments : {};
+  const activeDirty = Boolean(current) && !scenarioProfileMatchesChip(current, chip);
+  const manualUnsaved = !current && (chip.instances || []).some((instance) => (
+    String(instance?.scenario || "").trim() !== String(targetAssignments[instance.id] || "").trim()
+  ));
+  if (activeDirty || manualUnsaved) {
+    const message = activeDirty
+      ? `当前方案“${current.name}”有未保存的修改，切换到“${target.name}”会丢弃这些修改。继续吗？`
+      : `当前实例的 Scenario 选择尚未保存为方案，切换到“${target.name}”会覆盖当前选择。继续吗？`;
+    if (!confirm(message)) return;
+  }
+  applyPowerWorkProfile(profileId);
+}
+
+function overwritePowerWorkProfile(profileId) {
+  const chip = state.activeChip;
+  if (!chip?.editable) return;
+  const profile = chipScenarioProfiles(chip).find((entry) => entry.id === profileId);
+  if (!profile) return;
+  if (!confirm(`用当前每个实例的 Scenario 选择覆盖保存方案“${profile.name}”？`)) return;
+  profile.assignments = currentScenarioAssignments(chip);
+  profile.updatedAt = new Date().toISOString();
+  chip.activeScenarioProfileId = profile.id;
+  state.powerWorkActiveProfileId = profile.id;
+  markChipDirty();
+  renderPowerWorkPage();
+  toast(`已把当前 Scenario 选择保存到方案“${profile.name}”。`, "success");
+}
+
+function renamePowerWorkProfileDialog(profileId) {
+  const chip = state.activeChip;
+  if (!chip?.editable) return;
+  const profile = chipScenarioProfiles(chip).find((entry) => entry.id === profileId);
+  if (!profile) return;
+  openFormDialog({
+    eyebrow: "RENAME SCENARIO PROFILE",
+    title: "重命名场景方案",
+    fields: [
+      { id: "renameProfileName", label: "方案名称", value: profile.name || "", span: 2, maxlength: 120 },
+      { id: "renameProfileDescription", label: "说明（可选）", value: profile.description || "", span: 2, maxlength: 500 },
+    ],
+    submitLabel: "保存",
+    onSubmit: async (values) => {
+      const name = values.renameProfileName.trim();
+      if (!name) throw new Error("请填写方案名称");
+      if (scenarioProfileNameTaken(chip, name, profile.id)) throw new Error("已存在同名场景方案，请换一个名称");
+      profile.name = name;
+      profile.description = values.renameProfileDescription.trim();
+      profile.updatedAt = new Date().toISOString();
+      markChipDirty();
+      renderPowerWorkPage();
+      toast(`场景方案已重命名为“${name}”。`, "success");
+    },
+  });
+}
+
+function deletePowerWorkProfile(profileId) {
+  const chip = state.activeChip;
+  if (!chip?.editable) return;
+  const profiles = ensureChipScenarioProfiles(chip);
+  const index = profiles.findIndex((entry) => entry.id === profileId);
+  if (index < 0) return;
+  const profile = profiles[index];
+  if (!confirm(`删除场景方案“${profile.name}”？\n这不会修改当前实例的 Scenario 选择。`)) return;
+  profiles.splice(index, 1);
+  if (chip.activeScenarioProfileId === profileId) chip.activeScenarioProfileId = "";
+  state.powerWorkActiveProfileId = "";
+  markChipDirty();
+  renderPowerWorkPage();
+  toast(`场景方案“${profile.name}”已删除。`, "success");
+}
+
+function renderPowerWorkPage() {
+  const chip = state.activeChip;
+  const chipId = chip?.id || null;
+  if (state.powerWorkLastChipId !== chipId) {
+    resetPowerWorkFilters();
+    state.powerWorkLastChipId = chipId;
+    state.powerWorkActiveProfileId = String(chip?.activeScenarioProfileId || "");
+  }
+  const model = buildPowerWorkModel(chip);
+  const subtitle = $("#powerWorkSubtitle");
+  if (subtitle) {
+    subtitle.textContent = model
+      ? `${chip.name} · ${model.rows.length} 个实例 · 实例总功耗 ${fmtPower(model.totalPower)}。为每个实例选择 Scenario，或保存/应用自定义场景方案，同时查看明细表与模块功耗树。`
+      : "创建或选择 Chip 后，为每个实例分配 Scenario，并通过表格和模块功耗树查看汇总。";
+  }
+  const pvt = $("#powerWorkFilterPvt");
+  const domain = $("#powerWorkFilterDomain");
+  const date = $("#powerWorkFilterDate");
+  if (pvt) pvt.innerHTML = model ? powerSelectOptionsHtml(model.pvtOptions, state.powerWorkFilterPvt, "全部 PVT（峰值）") : '<option value="__all__">全部 PVT（峰值）</option>';
+  if (domain) domain.innerHTML = model ? powerSelectOptionsHtml(model.domainOptions, state.powerWorkFilterDomain, "全部电源域") : '<option value="__all__">全部电源域</option>';
+  if (date) date.innerHTML = model ? powerSelectOptionsHtml(model.dateOptions, state.powerWorkFilterDate, "全部日期") : '<option value="__all__">全部日期</option>';
+  for (const select of [pvt, domain, date]) if (select) select.disabled = !model;
+  const filterHint = $("#powerWorkFilterHint");
+  if (filterHint) {
+    filterHint.textContent = model
+      ? `${model.filterLabels.pvt} · ${model.filterLabels.domain} · 日期 ${model.filterLabels.date}${model.fallbackRowCount ? ` · ${model.fallbackRowCount} 个实例使用回退日期` : ""} · 修改 Scenario 后自动保存。`
+      : "请选择 Chip 后调整筛选条件。";
+  }
+  const badge = $("#powerWorkReadonlyBadge");
+  if (badge) {
+    if (!chip) {
+      badge.textContent = "无 Chip";
+      badge.className = "badge muted";
+    } else if (!chip.editable) {
+      badge.textContent = "共享只读";
+      badge.className = "badge amber";
+    } else {
+      badge.textContent = "可编辑 · 自动保存";
+      badge.className = "badge teal";
+    }
+  }
+  const clearButton = $("#powerWorkClearScenariosBtn");
+  if (clearButton) {
+    clearButton.disabled = !chip?.editable || !(model?.rows || []).some((row) => row.scenario);
+  }
+  renderPowerWorkProfiles();
+  renderPowerWorkStats(model);
+  renderPowerWorkTable(model);
+  renderPowerWorkTree(model);
 }
 
 function renderPowerCustomFilters(model) {
@@ -2120,6 +3025,7 @@ function resetWorkspaceState() {
   state.powerMode = "single";
   state.powerCompareProjectIds = new Set();
   state.powerCompareDates = new Set();
+  resetPowerWorkFilters();
   const search = $("#moduleSearch");
   if (search) search.value = "";
 }
@@ -2376,6 +3282,7 @@ function setActiveChipData(chip) {
   state.chipScale = null;
   state.chipDirty = false;
   resetPowerFilters();
+  resetPowerWorkFilters();
   if (chip) {
     localStorage.setItem(
       `power2d.activeChip.${state.user?.username || "anon"}.${state.activeProjectId || "none"}`,
@@ -2386,7 +3293,7 @@ function setActiveChipData(chip) {
 }
 
 async function goToPage(page, { force = false } = {}) {
-  if (!["workbench", "settings", "power"].includes(page)) page = "workbench";
+  if (!["workbench", "settings", "power", "power-work"].includes(page)) page = "workbench";
   if (!force) {
     if (state.page === "workbench" && page !== "workbench" && state.moduleDirty) {
       await flushModuleSave();
@@ -2402,6 +3309,7 @@ async function goToPage(page, { force = false } = {}) {
   if (page === "workbench") renderWorkbench();
   if (page === "settings") renderSettingsPage();
   if (page === "power") renderPowerPage();
+  if (page === "power-work") renderPowerWorkPage();
 }
 
 function returnToHome() {
@@ -2546,6 +3454,70 @@ function bindStaticEvents() {
     renderPowerPage();
   });
   $("#powerExportBtn").addEventListener("click", exportPowerExcel);
+  $("#powerWorkFilterPvt").addEventListener("change", (event) => {
+    state.powerWorkFilterPvt = event.target.value;
+    renderPowerWorkPage();
+  });
+  $("#powerWorkFilterDomain").addEventListener("change", (event) => {
+    state.powerWorkFilterDomain = event.target.value;
+    renderPowerWorkPage();
+  });
+  $("#powerWorkFilterDate").addEventListener("change", (event) => {
+    state.powerWorkFilterDate = event.target.value;
+    renderPowerWorkPage();
+  });
+  $("#powerWorkGoFloorplanBtn").addEventListener("click", () => goToPage("workbench"));
+  $("#powerWorkClearScenariosBtn").addEventListener("click", () => {
+    const chip = state.activeChip;
+    if (!chip?.editable) return;
+    const assigned = (chip.instances || []).filter((instance) => String(instance.scenario || "").trim());
+    if (!assigned.length) return;
+    if (!confirm(`将 ${assigned.length} 个实例的 Scenario 重置为“自动（峰值）”？`)) return;
+    for (const instance of chip.instances || []) instance.scenario = "";
+    chip.activeScenarioProfileId = "";
+    state.powerWorkActiveProfileId = "";
+    markChipDirty();
+    renderPowerWorkPage();
+    toast("已将全部实例恢复为自动峰值。", "success");
+  });
+  $("#powerWorkNewProfileBtn").addEventListener("click", savePowerWorkProfileAsNewDialog);
+  $("#powerWorkProfileList").addEventListener("click", (event) => {
+    const card = event.target.closest("[data-profile-select]");
+    if (!card) return;
+    activatePowerWorkProfile(card.dataset.profileSelect);
+  });
+  $("#powerWorkProfileActions").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-profile-action]");
+    if (!button || button.disabled) return;
+    const profile = activePowerWorkProfile(state.activeChip);
+    if (!profile) return;
+    if (button.dataset.profileAction === "overwrite") overwritePowerWorkProfile(profile.id);
+    else if (button.dataset.profileAction === "rename") renamePowerWorkProfileDialog(profile.id);
+    else if (button.dataset.profileAction === "delete") deletePowerWorkProfile(profile.id);
+  });
+  $("#powerWorkTable").addEventListener("change", (event) => {
+    const select = event.target.closest("[data-power-work-scenario]");
+    if (!select) return;
+    const chip = state.activeChip;
+    const instance = (chip?.instances || []).find((entry) => entry.id === select.dataset.powerWorkScenario);
+    if (!instance || !chip?.editable) {
+      select.value = instance?.scenario || "";
+      return;
+    }
+    instance.scenario = select.value;
+    markChipDirty();
+    renderPowerWorkPage();
+  });
+  $("#powerWorkExpandAllBtn").addEventListener("click", () => {
+    state.powerWorkCollapsed.clear();
+    $$("#powerWorkTree details[data-tree-key]").forEach((details) => { details.open = true; });
+  });
+  $("#powerWorkCollapseAllBtn").addEventListener("click", () => {
+    $$("#powerWorkTree details[data-tree-key]").forEach((details) => {
+      details.open = false;
+      if (details.dataset.treeKey) state.powerWorkCollapsed.add(details.dataset.treeKey);
+    });
+  });
   $("#newPropertyKeyBtn").addEventListener("click", () => propertyKeyDialog());
   $$("[data-config-add]").forEach((button) => {
     button.addEventListener("click", () => configOptionDialog(button.dataset.configAdd));
@@ -3117,13 +4089,14 @@ function renderCompositeSection(module, summary) {
       </div>
       <div class="conditions-scroll" style="padding:14px 16px 16px">
         ${children.length ? `<table class="conditions-table composition-table">
-          <thead><tr><th>实例</th><th>来源模块</th><th>相对坐标</th><th>尺寸</th><th>颜色</th><th>峰值功耗</th></tr></thead>
+          <thead><tr><th>实例</th><th>来源模块</th><th>相对坐标</th><th>方向</th><th>尺寸</th><th>颜色</th><th>峰值功耗</th></tr></thead>
           <tbody>${children.map((child) => {
             const childSummary = moduleSummary(child.module);
             return `<tr>
               <td><strong>${escapeHtml(child.name)}</strong></td>
               <td>${escapeHtml(child.module?.name || child.moduleId || "缺失快照")}</td>
               <td class="mono">${numberValue(child.x).toFixed(0)}, ${numberValue(child.y).toFixed(0)}</td>
+              <td><span class="badge muted">${escapeHtml(instanceTransformLabel(child))}</span></td>
               <td>${fmtLength(child.width)} × ${fmtLength(child.height)}</td>
               <td><span class="table-color" style="background:${safeColor(child.color || child.module?.color)}"></span>${escapeHtml(child.color || child.module?.color || "")}</td>
               <td class="condition-power">${childSummary.peak ? fmtPower(childSummary.peak) : "—"}</td>
@@ -3173,19 +4146,29 @@ function referenceFollowsModuleColor(reference, oldSnapshot) {
   return !referenceHex || Boolean(oldHex && referenceHex === oldHex);
 }
 
+function syncReferenceDimensions(reference, module) {
+  const baseWidth = Number(module?.width);
+  const baseHeight = Number(module?.height);
+  if (!Number.isFinite(baseWidth) || baseWidth <= 0 || !Number.isFinite(baseHeight) || baseHeight <= 0) return false;
+  const next = transformFootprintSize(baseWidth, baseHeight, normalizeInstanceRotation(reference?.rotation));
+  let changed = false;
+  for (const field of ["width", "height"]) {
+    if (numberValue(reference[field]) !== next[field]) {
+      reference[field] = next[field];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function syncModuleReference(reference, updatedModule) {
   const result = { changed: false, resized: false };
   if (!reference || !updatedModule) return result;
   const oldSnapshot = reference.module;
   const followsColor = referenceFollowsModuleColor(reference, oldSnapshot);
-  for (const field of ["width", "height"]) {
-    const next = numberValue(updatedModule[field], numberValue(reference[field], 1));
-    if (!Number.isFinite(next) || next <= 0) continue;
-    if (numberValue(reference[field]) !== next) {
-      reference[field] = next;
-      result.changed = true;
-      result.resized = true;
-    }
+  if (syncReferenceDimensions(reference, updatedModule)) {
+    result.changed = true;
+    result.resized = true;
   }
   const nextSnapshot = moduleSnapshotForReference(updatedModule);
   if (!parseColorInput(nextSnapshot.color)) {
@@ -3261,13 +4244,8 @@ function syncModuleTree(container, moduleId, updatedModule, depth = 0) {
     const nested = syncModuleTree(reference.module, moduleId, updatedModule, depth + 1);
     if (!nested.changed) continue;
     result.changed = true;
-    for (const field of ["width", "height"]) {
-      const next = numberValue(reference.module[field], numberValue(reference[field], 1));
-      if (!Number.isFinite(next) || next <= 0) continue;
-      if (numberValue(reference[field]) !== next) {
-        reference[field] = next;
-        if (reference.id) result.resizedIds.add(reference.id);
-      }
+    if (syncReferenceDimensions(reference, reference.module)) {
+      if (reference.id) result.resizedIds.add(reference.id);
     }
     if (followsColor) {
       const nextColor = safeColor(reference.module.color);
@@ -4440,8 +5418,22 @@ function openChipModulePicker() {
     : chip
       ? "选择模块后会按默认编号加入当前 Chip，并自动保存。"
       : "当前没有 Chip，选择模块后会自动创建一个尺寸适配的 Chip。";
+  let pickerRotation = 0;
+  let pickerMirrorX = false;
+  let pickerMirrorY = false;
   const body = `
     <p class="dialog-help" style="margin-bottom:12px">${escapeHtml(note)}</p>
+    <div class="picker-orientation-bar">
+      <div class="picker-orientation-group">
+        <span class="picker-orientation-label">例化方向</span>
+        <div class="segmented picker-rotation-segmented" id="pickerRotation" aria-label="例化旋转角度">
+          ${INSTANCE_ROTATIONS.map((rotation) => `<button class="segment ${rotation === 0 ? "active" : ""}" data-picker-rotation="${rotation}" type="button">${rotation}°</button>`).join("")}
+        </div>
+      </div>
+      <label class="toggle-line"><input id="pickerMirrorX" type="checkbox" /> X 镜像</label>
+      <label class="toggle-line"><input id="pickerMirrorY" type="checkbox" /> Y 镜像</label>
+      <span id="pickerOrientationSummary" class="picker-orientation-summary"></span>
+    </div>
     <div class="chip-add-picker">
       ${modules.map((module) => `
         <div class="chip-add-picker-row">
@@ -4460,6 +5452,37 @@ function openChipModulePicker() {
     wide: true,
     actions: [{ label: "取消", kind: "ghost", onClick: (close) => close() }],
   });
+  const orientationSummary = modal.bodyEl.querySelector("#pickerOrientationSummary");
+  const rotationButtons = Array.from(modal.bodyEl.querySelectorAll("[data-picker-rotation]"));
+  const mirrorXInput = modal.bodyEl.querySelector("#pickerMirrorX");
+  const mirrorYInput = modal.bodyEl.querySelector("#pickerMirrorY");
+  const syncOrientationControls = () => {
+    rotationButtons.forEach((button) => {
+      button.classList.toggle("active", numberValue(button.dataset.pickerRotation) === pickerRotation);
+    });
+    if (orientationSummary) {
+      const parts = [`旋转 ${pickerRotation}°`];
+      if (pickerMirrorX) parts.push("X 镜像");
+      if (pickerMirrorY) parts.push("Y 镜像");
+      parts.push(pickerRotation % 180 === 90 ? "占地宽高互换" : "保持原始占地");
+      orientationSummary.textContent = `当前方向：${parts.join(" · ")}`;
+    }
+  };
+  rotationButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      pickerRotation = normalizeInstanceRotation(button.dataset.pickerRotation);
+      syncOrientationControls();
+    });
+  });
+  mirrorXInput?.addEventListener("change", () => {
+    pickerMirrorX = Boolean(mirrorXInput.checked);
+    syncOrientationControls();
+  });
+  mirrorYInput?.addEventListener("change", () => {
+    pickerMirrorY = Boolean(mirrorYInput.checked);
+    syncOrientationControls();
+  });
+  syncOrientationControls();
   modal.bodyEl.querySelectorAll("[data-picker-add-module]").forEach((button) => {
     button.addEventListener("click", async () => {
       const moduleId = button.dataset.pickerAddModule;
@@ -4470,12 +5493,16 @@ function openChipModulePicker() {
       button.disabled = true;
       button.textContent = "添加中…";
       modal.close();
-      await addModuleToChip(moduleId);
+      await addModuleToChip(moduleId, {
+        rotation: pickerRotation,
+        mirrorX: pickerMirrorX,
+        mirrorY: pickerMirrorY,
+      });
     });
   });
 }
 
-async function addModuleToChip(moduleId) {
+async function addModuleToChip(moduleId, options = {}) {
   if (state.editingModule?.id === moduleId && (state.moduleDirty || state.moduleSaving)) {
     await flushModuleSave();
     if (state.moduleDirty) return;
@@ -4483,6 +5510,10 @@ async function addModuleToChip(moduleId) {
   let chip = state.activeChip;
   const sourceModule = state.modules.find((entry) => entry.id === moduleId);
   if (!sourceModule) return toast("模块不存在。", "error");
+  const rotation = normalizeInstanceRotation(options.rotation);
+  const mirrorX = Boolean(options.mirrorX);
+  const mirrorY = Boolean(options.mirrorY);
+  const sourceFootprint = moduleFootprintSize(sourceModule, rotation);
   if (chip && !chip.editable) {
     if (!confirm(`当前 Chip“${chip.name}”是共享只读。\n是否复制一份到你的账户，并继续添加模块？`)) {
       return toast("未添加模块：当前 Chip 为只读。", "error");
@@ -4502,8 +5533,8 @@ async function addModuleToChip(moduleId) {
   }
   if (!chip) {
     try {
-      const width = Math.max(3000, Math.ceil((numberValue(sourceModule.width, 1000) * 2 + 400) / 100) * 100);
-      const height = Math.max(2200, Math.ceil((numberValue(sourceModule.height, 1000) * 2 + 400) / 100) * 100);
+      const width = Math.max(3000, Math.ceil((numberValue(sourceFootprint.width, 1000) * 2 + 400) / 100) * 100);
+      const height = Math.max(2200, Math.ceil((numberValue(sourceFootprint.height, 1000) * 2 + 400) / 100) * 100);
       const created = await api(`/api/chips${projectScopedQuery()}`, {
         method: "POST",
         body: JSON.stringify({
@@ -4527,8 +5558,7 @@ async function addModuleToChip(moduleId) {
   const module = state.modules.find((entry) => entry.id === moduleId);
   if (!module) return toast("模块不存在。", "error");
   const grid = Math.max(1, numberValue(chip.grid, 100));
-  const width = numberValue(module.width, 1000);
-  const height = numberValue(module.height, 1000);
+  const { width, height } = moduleFootprintSize(module, rotation);
   if (width + grid * 2 > chip.width) chip.width = Math.ceil((width + grid * 4) / grid) * grid;
   if (height + grid * 2 > chip.height) chip.height = Math.ceil((height + grid * 4) / grid) * grid;
   const position = findPlacement(chip, width, height, grid);
@@ -4543,6 +5573,10 @@ async function addModuleToChip(moduleId) {
     width,
     height,
     color: safeColor(module.color),
+    rotation,
+    mirrorX,
+    mirrorY,
+    scenario: "",
     module: moduleSnapshot,
   };
   chip.instances = chip.instances || [];
@@ -4854,6 +5888,67 @@ function nearestStaticPlacement(chip, rect, excludeIds = new Set()) {
   return best;
 }
 
+function placeResizedInstance(chip, instance, width, height) {
+  if (!chip || !instance) return { moved: false };
+  const grid = Math.max(1, numberValue(chip.grid, 100));
+  const nextWidth = Math.max(1, numberValue(width, numberValue(instance.width, 1)));
+  const nextHeight = Math.max(1, numberValue(height, numberValue(instance.height, 1)));
+  const previousX = numberValue(instance.x);
+  const previousY = numberValue(instance.y);
+  if (nextWidth + grid * 2 > numberValue(chip.width, 0)) {
+    chip.width = Math.ceil((nextWidth + grid * 2) / grid) * grid;
+  }
+  if (nextHeight + grid * 2 > numberValue(chip.height, 0)) {
+    chip.height = Math.ceil((nextHeight + grid * 2) / grid) * grid;
+  }
+  instance.width = nextWidth;
+  instance.height = nextHeight;
+  const candidate = {
+    x: clamp(previousX, 0, Math.max(0, numberValue(chip.width) - nextWidth)),
+    y: clamp(previousY, 0, Math.max(0, numberValue(chip.height) - nextHeight)),
+    width: nextWidth,
+    height: nextHeight,
+  };
+  const placement = nearestStaticPlacement(chip, candidate, new Set([instance.id]));
+  if (placement) {
+    instance.x = cleanPlacementValue(placement.x);
+    instance.y = cleanPlacementValue(placement.y);
+    return { moved: instance.x !== previousX || instance.y !== previousY };
+  }
+  const others = (chip.instances || []).filter((entry) => entry.id !== instance.id);
+  const bottom = others.length
+    ? Math.max(...others.map((entry) => numberValue(entry.y) + numberValue(entry.height))) + grid
+    : grid;
+  instance.x = grid;
+  instance.y = bottom;
+  chip.height = Math.max(numberValue(chip.height), bottom + nextHeight + grid);
+  return { moved: true };
+}
+
+function applyInstanceTransform(instance, patch = {}) {
+  const chip = state.activeChip;
+  if (!chip?.editable || !instance) return false;
+  const previous = instanceTransform(instance);
+  const nextRotation = normalizeInstanceRotation(patch.rotation ?? previous.rotation);
+  const nextMirrorX = "mirrorX" in patch ? Boolean(patch.mirrorX) : previous.mirrorX;
+  const nextMirrorY = "mirrorY" in patch ? Boolean(patch.mirrorY) : previous.mirrorY;
+  const module = instance.module || state.modules.find((entry) => entry.id === instance.moduleId) || {};
+  const baseWidth = numberValue(module.width, previous.rotation % 180 === 90 ? instance.height : instance.width);
+  const baseHeight = numberValue(module.height, previous.rotation % 180 === 90 ? instance.width : instance.height);
+  const nextSize = transformFootprintSize(baseWidth, baseHeight, nextRotation);
+  instance.rotation = nextRotation;
+  instance.mirrorX = nextMirrorX;
+  instance.mirrorY = nextMirrorY;
+  if (
+    Math.abs(numberValue(instance.width) - nextSize.width) > 1e-6
+    || Math.abs(numberValue(instance.height) - nextSize.height) > 1e-6
+  ) {
+    placeResizedInstance(chip, instance, nextSize.width, nextSize.height);
+  }
+  markChipDirty();
+  return true;
+}
+
 function moveInstanceTo(instance, x, y) {
   const chip = state.activeChip;
   if (!chip) return null;
@@ -5050,6 +6145,33 @@ function buildInstanceAnnotation({
   return { mode, title, html: wrap(body, "full") };
 }
 
+function instanceOrientationMarkHtml(transform) {
+  if (!transform.rotation && !transform.mirrorX && !transform.mirrorY) return "";
+  return '<span class="instance-orientation-mark" aria-hidden="true"></span>';
+}
+
+function compositeChildNodesHtml(module, depth = 0) {
+  if (!module || module.kind !== "composite" || depth > 24) return "";
+  const parentWidth = Math.max(1, numberValue(module.width, 1));
+  const parentHeight = Math.max(1, numberValue(module.height, 1));
+  return moduleChildren(module).map((child) => {
+    const childModule = child?.module || {};
+    const transform = instanceTransform(child);
+    const footprintWidth = Math.max(1, numberValue(child?.width, 1));
+    const footprintHeight = Math.max(1, numberValue(child?.height, 1));
+    const rotated = transform.rotation % 180 === 90;
+    const childNativeWidth = Math.max(1, numberValue(childModule.width, rotated ? footprintHeight : footprintWidth));
+    const childNativeHeight = Math.max(1, numberValue(childModule.height, rotated ? footprintWidth : footprintHeight));
+    const centerX = (numberValue(child?.x) + footprintWidth / 2) / parentWidth * 100;
+    const centerY = (numberValue(child?.y) + footprintHeight / 2) / parentHeight * 100;
+    const widthPercent = childNativeWidth / parentWidth * 100;
+    const heightPercent = childNativeHeight / parentHeight * 100;
+    const color = safeColor(child?.color || childModule.color);
+    const nestedChildren = childModule.kind === "composite" ? compositeChildNodesHtml(childModule, depth + 1) : "";
+    return `<span class="instance-child" style="left:${centerX}%;top:${centerY}%;width:${widthPercent}%;height:${heightPercent}%;background:${color};transform:${transformCss(transform)}">${nestedChildren}${instanceOrientationMarkHtml(transform)}</span>`;
+  }).join("");
+}
+
 function renderChipStage() {
   const chip = state.activeChip;
   const stage = $("#chipStage");
@@ -5070,11 +6192,17 @@ function renderChipStage() {
   const summaryCache = new Map();
   stage.innerHTML = (chip.instances || []).map((instance) => {
     const module = instance.module || {};
+    const transform = instanceTransform(instance);
     const color = safeColor(instance.color || module.color);
     const left = numberValue(instance.x) * scale;
     const top = numberValue(instance.y) * scale;
     const width = Math.max(2, numberValue(instance.width) * scale);
     const height = Math.max(2, numberValue(instance.height) * scale);
+    const rotated = transform.rotation % 180 === 90;
+    const contentWidth = Math.max(2, width - 4);
+    const contentHeight = Math.max(2, height - 4);
+    const surfaceWidth = rotated ? contentHeight : contentWidth;
+    const surfaceHeight = rotated ? contentWidth : contentHeight;
     const selected = state.selectedInstanceIds.has(instance.id);
     const classes = ["chip-instance"];
     if (selected) classes.push("selected");
@@ -5092,20 +6220,15 @@ function renderChipStage() {
       height,
       hideDimensions: dimensionOwners.get(dimensionKey) !== instance.id,
       enabled: state.showInstanceLabels,
-      extraTitle: overlapIds.has(instance.id) ? "存在重叠" : "",
+      extraTitle: [overlapIds.has(instance.id) ? "存在重叠" : "", `方向 ${instanceTransformLabel(transform)}`].filter(Boolean).join(" · "),
     });
-    const baseTitle = `${instance.name} · ${module.name || "模块"} · ${fmtLength(instance.width)} × ${fmtLength(instance.height)}${overlapIds.has(instance.id) ? " · 存在重叠" : ""}`;
-    const children = module.kind === "composite" ? moduleChildren(module).map((child) => {
-      const mw = Math.max(1, numberValue(module.width, 1));
-      const mh = Math.max(1, numberValue(module.height, 1));
-      const childX = clamp(numberValue(child.x) / mw, 0, 1) * 100;
-      const childY = clamp(numberValue(child.y) / mh, 0, 1) * 100;
-      const childW = clamp(numberValue(child.width) / mw, 0, 1) * 100;
-      const childH = clamp(numberValue(child.height) / mh, 0, 1) * 100;
-      return `<span class="instance-child" style="left:${childX}%;top:${childY}%;width:${childW}%;height:${childH}%;background:${safeColor(child.color || child.module?.color)}"></span>`;
-    }).join("") : "";
+    const baseTitle = `${instance.name} · ${module.name || "模块"} · ${fmtLength(instance.width)} × ${fmtLength(instance.height)} · 方向 ${instanceTransformLabel(transform)}${overlapIds.has(instance.id) ? " · 存在重叠" : ""}`;
+    const children = compositeChildNodesHtml(module);
     return `<div class="${classes.join(" ")}" data-instance-id="${escapeHtml(instance.id)}" data-module-id="${escapeHtml(dimensionKey)}" title="${escapeHtml(annotation.title || baseTitle)}" style="left:${left}px;top:${top}px;width:${width}px;height:${height}px;background:${color}">
-      ${children}
+      <div class="instance-surface" style="width:${surfaceWidth}px;height:${surfaceHeight}px;transform:${transformCss(transform)};background:${color}">
+        ${children}
+        ${instanceOrientationMarkHtml(transform)}
+      </div>
       ${annotation.html}
     </div>`;
   }).join("");
@@ -5200,6 +6323,8 @@ function renderInstanceInspector(selected) {
     const instance = selected[0];
     const module = instance.module || {};
     const summary = moduleSummary(module);
+    const transform = instanceTransform(instance);
+    const scenarioOptions = powerWorkScenarioNames(module, String(instance.scenario || "").trim());
     const disabled = chip.editable ? "" : "disabled";
     const libraryModule = state.modules.find((entry) => entry.id === instance.moduleId);
     const orphanModule = Boolean(instance.module && !libraryModule);
@@ -5210,7 +6335,10 @@ function renderInstanceInspector(selected) {
       <div class="inspector-card">
         <div class="inspector-card-head">
           <span class="inspector-card-title"><span class="table-color" style="background:${safeColor(instance.color || module.color)}"></span>${escapeHtml(instance.name)}</span>
-          <span class="badge ${module.kind === "composite" ? "amber" : "muted"}">${moduleKindLabel(module)}</span>
+          <div class="inspector-card-tags">
+            <span class="badge muted" title="当前旋转 / 镜像方向">${escapeHtml(instanceTransformLabel(transform))}</span>
+            <span class="badge ${module.kind === "composite" ? "amber" : "muted"}">${moduleKindLabel(module)}</span>
+          </div>
         </div>
         <div class="inspector-card-body">
           <label class="field"><span>实例名称</span><input id="instName" value="${escapeHtml(instance.name)}" maxlength="120" ${disabled} /></label>
@@ -5219,9 +6347,28 @@ function renderInstanceInspector(selected) {
             <label class="field"><span>Y (µm)</span><input id="instY" type="number" step="1" value="${numberValue(instance.y).toFixed(0)}" ${disabled} /></label>
           </div>
           <div class="inspector-grid">
+            <label class="field"><span>旋转</span>
+              <select id="instRotation" ${disabled}>
+                ${INSTANCE_ROTATIONS.map((rotation) => `<option value="${rotation}" ${transform.rotation === rotation ? "selected" : ""}>${rotation}°</option>`).join("")}
+              </select>
+            </label>
+            <div class="field"><span>镜像</span>
+              <div class="inspector-mirror-row">
+                <label class="toggle-line"><input id="instMirrorX" type="checkbox" ${transform.mirrorX ? "checked" : ""} ${disabled} /> X</label>
+                <label class="toggle-line"><input id="instMirrorY" type="checkbox" ${transform.mirrorY ? "checked" : ""} ${disabled} /> Y</label>
+              </div>
+            </div>
+          </div>
+          <div class="inspector-grid">
             <div class="inspector-info"><span>尺寸</span><strong>${fmtLength(instance.width)} × ${fmtLength(instance.height)}</strong></div>
             <div class="inspector-info"><span>峰值</span><strong>${summary.peak ? fmtPower(summary.peak) : "—"}</strong></div>
           </div>
+          <label class="field"><span>功耗 Scenario（仅此实例）</span>
+            <select id="instScenario" ${disabled}>
+              <option value="" ${String(instance.scenario || "").trim() ? "" : "selected"}>自动（峰值）</option>
+              ${scenarioOptions.map((name) => `<option value="${escapeHtml(name)}" ${String(instance.scenario || "").trim().toLowerCase() === name.toLowerCase() ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}
+            </select>
+          </label>
           <div class="field"><span>实例颜色</span>${colorControlHtml({ value: instance.color || module.color, disabled, pickerAttributes: 'id="instColorPicker"', textAttributes: 'id="instColor"' })}</div>
           <div class="inspector-info"><span>来源模块</span><strong title="${escapeHtml(module.name || "")}">${escapeHtml(module.name || "缺失")}</strong>${orphanModule ? ' <span class="badge amber">未入库</span>' : ""}</div>
           <div class="inspector-info"><span>电源域</span><strong>${moduleDomains(module).length}</strong></div>
@@ -5261,6 +6408,26 @@ function renderInstanceInspector(selected) {
       }
       markChipDirty();
       updateStage();
+    });
+    $("#instRotation")?.addEventListener("change", (event) => {
+      applyInstanceTransform(instance, { rotation: numberValue(event.target.value) });
+      renderChipStage();
+      renderChipSelectionUI();
+    });
+    $("#instMirrorX")?.addEventListener("change", (event) => {
+      applyInstanceTransform(instance, { mirrorX: event.target.checked });
+      renderChipStage();
+      renderLayerList();
+    });
+    $("#instMirrorY")?.addEventListener("change", (event) => {
+      applyInstanceTransform(instance, { mirrorY: event.target.checked });
+      renderChipStage();
+      renderLayerList();
+    });
+    $("#instScenario")?.addEventListener("change", (event) => {
+      instance.scenario = event.target.value;
+      markChipDirty();
+      renderLayerList();
     });
     attachColorControl($(".color-control", container), {
       readOnly: !chip.editable,
@@ -5318,10 +6485,11 @@ function renderLayerList() {
   }
   container.innerHTML = instances.map((instance) => {
     const selected = state.selectedInstanceIds.has(instance.id);
+    const direction = instanceTransformLabel(instance);
     return `<div class="layer-row ${selected ? "active" : ""}" data-layer-id="${escapeHtml(instance.id)}">
       <input type="checkbox" ${selected ? "checked" : ""} aria-label="选择 ${escapeHtml(instance.name)}" />
       <span class="layer-color" style="background:${safeColor(instance.color || instance.module?.color)}"></span>
-      <div style="min-width:0"><div class="layer-name">${escapeHtml(instance.name)}</div><div class="layer-meta">${escapeHtml(instance.module?.name || "")}</div></div>
+      <div style="min-width:0"><div class="layer-name">${escapeHtml(instance.name)}</div><div class="layer-meta">${escapeHtml(instance.module?.name || "")} · ${escapeHtml(direction)}</div></div>
       <span class="layer-coord">${numberValue(instance.x).toFixed(0)},${numberValue(instance.y).toFixed(0)}</span>
     </div>`;
   }).join("");
@@ -5370,8 +6538,8 @@ async function adoptInstanceModule() {
     await refreshModules();
     instance.moduleId = created.id;
     instance.module = clone(created);
-    instance.width = numberValue(created.width, instance.width);
-    instance.height = numberValue(created.height, instance.height);
+    const footprint = moduleFootprintSize(created, instance.rotation);
+    placeResizedInstance(state.activeChip, instance, footprint.width, footprint.height);
     markChipDirty();
     await saveChipNow();
     renderChipStage();
@@ -5400,22 +6568,9 @@ async function syncSelectedInstanceModule() {
   try {
     const module = await api(`/api/modules/${instance.moduleId}`);
     ensureModuleDomainVoltages(module);
-    const nextWidth = numberValue(module.width, instance.width);
-    const nextHeight = numberValue(module.height, instance.height);
-    const placement = nearestStaticPlacement(state.activeChip, {
-      ...instanceRect(instance),
-      width: nextWidth,
-      height: nextHeight,
-    }, new Set([instance.id]));
-    if (!placement) {
-      toast("无法同步尺寸：Chip 中没有足够的连续空间。", "error");
-      return;
-    }
     instance.module = clone(module);
-    instance.width = nextWidth;
-    instance.height = nextHeight;
-    instance.x = placement.x;
-    instance.y = placement.y;
+    const footprint = moduleFootprintSize(module, instance.rotation);
+    placeResizedInstance(state.activeChip, instance, footprint.width, footprint.height);
     if (!instance.color) instance.color = safeColor(module.color);
     markChipDirty();
     renderChipPage();
@@ -5464,8 +6619,25 @@ function chipRequestBody(chip) {
       width: numberValue(instance.width, 1),
       height: numberValue(instance.height, 1),
       color: safeColor(instance.color),
+      rotation: normalizeInstanceRotation(instance.rotation),
+      mirrorX: Boolean(instance.mirrorX),
+      mirrorY: Boolean(instance.mirrorY),
+      scenario: String(instance.scenario || "").trim(),
       module: instance.module || null,
     })),
+    scenarioProfiles: chipScenarioProfiles(chip).map((profile) => ({
+      id: String(profile.id || "").trim(),
+      name: String(profile.name || "").trim() || "未命名方案",
+      description: String(profile.description || "").trim(),
+      assignments: Object.fromEntries(
+        Object.entries(profile.assignments && typeof profile.assignments === "object" ? profile.assignments : {})
+          .map(([instanceId, scenario]) => [String(instanceId || "").trim(), String(scenario || "").trim()])
+          .filter(([instanceId, scenario]) => instanceId && scenario),
+      ),
+      createdAt: String(profile.createdAt || "").trim(),
+      updatedAt: String(profile.updatedAt || "").trim(),
+    })),
+    activeScenarioProfileId: String(chip.activeScenarioProfileId || "").trim(),
   };
 }
 
@@ -5673,6 +6845,10 @@ function saveSelectionAsModuleDialog() {
             width: numberValue(instance.width),
             height: numberValue(instance.height),
             color: safeColor(instance.color || instance.module?.color),
+            rotation: normalizeInstanceRotation(instance.rotation),
+            mirrorX: Boolean(instance.mirrorX),
+            mirrorY: Boolean(instance.mirrorY),
+            scenario: String(instance.scenario || "").trim(),
             module: instance.module || null,
           })),
         },
@@ -5721,6 +6897,10 @@ function saveChipAsModuleDialog() {
             width: numberValue(instance.width),
             height: numberValue(instance.height),
             color: safeColor(instance.color || instance.module?.color),
+            rotation: normalizeInstanceRotation(instance.rotation),
+            mirrorX: Boolean(instance.mirrorX),
+            mirrorY: Boolean(instance.mirrorY),
+            scenario: String(instance.scenario || "").trim(),
             module: instance.module || null,
           })),
         },

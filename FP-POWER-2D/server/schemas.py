@@ -97,12 +97,27 @@ class CompositeChild(BaseModel):
     width: float = Field(default=1.0, gt=0, le=1e9)
     height: float = Field(default=1.0, gt=0, le=1e9)
     color: str = "#4f7cff"
+    rotation: int = 0
+    mirrorX: bool = False
+    mirrorY: bool = False
+    scenario: str = Field(default="", max_length=80)
     module: dict[str, Any] | None = None
 
-    @field_validator("name", "moduleId", mode="before")
+    @field_validator("name", "moduleId", "scenario", mode="before")
     @classmethod
     def clean_text(cls, value: Any) -> str:
         return str(value or "").strip()
+
+    @field_validator("rotation", mode="before")
+    @classmethod
+    def clean_rotation(cls, value: Any) -> int:
+        try:
+            rotation = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("rotation must be one of 0, 90, 180, 270") from exc
+        if rotation not in (0, 90, 180, 270):
+            raise ValueError("rotation must be one of 0, 90, 180, 270")
+        return rotation
 
     @field_validator("color", mode="before")
     @classmethod
@@ -179,17 +194,69 @@ class ChipInstance(BaseModel):
     width: float = Field(default=1.0, gt=0, le=1e9)
     height: float = Field(default=1.0, gt=0, le=1e9)
     color: str = "#4f7cff"
+    rotation: int = 0
+    mirrorX: bool = False
+    mirrorY: bool = False
+    scenario: str = Field(default="", max_length=80)
     module: dict[str, Any] | None = None
 
-    @field_validator("name", "moduleId", mode="before")
+    @field_validator("name", "moduleId", "scenario", mode="before")
     @classmethod
     def clean_text(cls, value: Any) -> str:
         return str(value or "").strip()
+
+    @field_validator("rotation", mode="before")
+    @classmethod
+    def clean_rotation(cls, value: Any) -> int:
+        try:
+            rotation = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("rotation must be one of 0, 90, 180, 270") from exc
+        if rotation not in (0, 90, 180, 270):
+            raise ValueError("rotation must be one of 0, 90, 180, 270")
+        return rotation
 
     @field_validator("color", mode="before")
     @classmethod
     def clean_color(cls, value: Any) -> str:
         return normalize_color(str(value or ""))
+
+
+class ChipScenarioProfile(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("scn"), max_length=120)
+    name: str = Field(default="未命名方案", max_length=120)
+    description: str = Field(default="", max_length=500)
+    assignments: dict[str, str] = Field(default_factory=dict)
+    createdAt: str = Field(default="", max_length=40)
+    updatedAt: str = Field(default="", max_length=40)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def clean_id(cls, value: Any) -> str:
+        return str(value or "").strip() or new_id("scn")
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def clean_name(cls, value: Any) -> str:
+        return str(value or "").strip() or "未命名方案"
+
+    @field_validator("description", "createdAt", "updatedAt", mode="before")
+    @classmethod
+    def clean_text(cls, value: Any) -> str:
+        return str(value or "").strip()
+
+    @field_validator("assignments", mode="before")
+    @classmethod
+    def clean_assignments(cls, value: Any) -> dict[str, str]:
+        if not isinstance(value, dict):
+            return {}
+        cleaned: dict[str, str] = {}
+        for raw_id, raw_scenario in value.items():
+            instance_id = str(raw_id or "").strip()
+            scenario = str(raw_scenario or "").strip()
+            if instance_id and scenario:
+                cleaned[instance_id] = scenario[:80]
+        return cleaned
 
 
 class ChipContent(BaseModel):
@@ -200,8 +267,10 @@ class ChipContent(BaseModel):
     grid: float = Field(default=100.0, gt=0, le=1e8)
     backgroundColor: str = "#f8fafc"
     instances: list[ChipInstance] = Field(default_factory=list, max_length=5000)
+    scenarioProfiles: list[ChipScenarioProfile] = Field(default_factory=list, max_length=200)
+    activeScenarioProfileId: str = Field(default="", max_length=120)
 
-    @field_validator("name", "description", mode="before")
+    @field_validator("name", "description", "activeScenarioProfileId", mode="before")
     @classmethod
     def clean_text(cls, value: Any) -> str:
         return str(value or "").strip()
